@@ -15,5 +15,16 @@ if (( EUID == 0 )); then
 fi
 sudo python3 "$bundle/scripts/apply.py" --bundle "$bundle" "${action[@]}"
 if [[ ${1:-} != --check ]]; then
-  omarchy-restart-shell
+  # A busy shell can take longer to exit than the restart waits for, and the
+  # fresh one then refuses to start beside it, leaving no shell at all.
+  # Retry until a shell is running again.
+  shell_running() { sleep 3; pgrep -f 'quickshell .*-p [^ ]*/shell$' >/dev/null; }
+  for attempt in 1 2 3; do
+    omarchy-restart-shell && shell_running && exit 0
+    shell_running && exit 0
+    echo "Shell restart attempt $attempt left no shell running; retrying." >&2
+    sleep 5
+  done
+  echo 'The Omarchy shell is not running; start it with: omarchy-restart-shell' >&2
+  exit 1
 fi
