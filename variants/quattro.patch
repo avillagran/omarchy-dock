@@ -1,0 +1,997 @@
+diff --git a/Dock.qml b/Dock.qml
+index 0529cd24d..08234b439 100644
+--- a/Dock.qml
++++ b/Dock.qml
+@@ -43,6 +43,20 @@ Item {
+   onDockConfigChanged: {
+     if (!pendingPins && !DockModel.orderKeepsPins(order, DockModel.pinnedIds(dockConfig, defaultDockConfig))) order = []
+     pendingPins = null
++    pendingPreviewScale = null
++  }
++
++  property var pendingPreviewScale: null
++  readonly property real previewScale: DockModel.previewScale(pendingPreviewScale !== null ? pendingPreviewScale : dockConfig.previewScale)
++
++  function setPreviewScale(value, save) {
++    var scale = DockModel.previewScale(value)
++    pendingPreviewScale = scale
++    // Persist once at release, never once per pointer movement.
++    if (save && shell) shell.mutateShellConfig(function(config) {
++      if (!config.dock) config.dock = {}
++      config.dock.previewScale = scale
++    })
+   }
+ 
+   // Entries that can claim a terminal app's window: those run in a terminal,
+diff --git a/DockModel.js b/DockModel.js
+index 9406de650..60639f70a 100644
+--- a/DockModel.js
++++ b/DockModel.js
+@@ -262,6 +262,119 @@ function pickWindow(windows, workspaceId) {
+   return order[0]
+ }
+ 
++// An app with windows has a thin strip with as many segments as it has
++// windows, up to this many.
++var INDICATOR_SEGMENTS = 6
++
++// The indicator's segments: "previewed", "focused", "open" or "minimized". Windows in
++// front of the user in their order, then the minimized ones. An app with more
++// windows than segments gives up plain open ones first, then minimized ones,
++// so focused and previewed windows always keep their segments. Windows are
++// { address, minimized, activated }; previewAddress identifies the preview
++// independently of its position, including after minimized windows move last.
++function indicatorSegments(windows, previewAddress) {
++  var open = []
++  var minimized = []
++  var list = windows || []
++  for (var i = 0; i < list.length; i++) {
++    var previewed = previewAddress !== undefined && previewAddress !== null
++      && previewAddress !== "" && String(list[i].address) === String(previewAddress)
++    var kind = previewed ? "previewed" : list[i].minimized ? "minimized" : list[i].activated ? "focused" : "open"
++    if (list[i].minimized) minimized.push(kind)
++    else open.push(kind)
++  }
++  var segments = open.concat(minimized)
++  var spare = ["open", "minimized", "focused"]
++  for (var j = 0; j < spare.length; j++) {
++    while (segments.length > INDICATOR_SEGMENTS) {
++      var at = segments.lastIndexOf(spare[j])
++      if (at < 0) break
++      segments.splice(at, 1)
++    }
++  }
++  return segments
++}
++
++// Keep saved or dragged preview sizes within the supported range.
++function previewScale(value) {
++  var scale = Number(value)
++  if (!isFinite(scale) || !(scale > 0)) return 1
++  return Math.max(0.45, Math.min(1.75, scale))
++}
++
++// Keep the previewed window across insertions, removals and reordering. If it
++// disappears, choose its next neighbor, or the preceding one at the end.
++function previewSelection(previous, selected, next) {
++  var address = (previous || [])[selected]
++  var index = next.indexOf(address)
++  return index >= 0 ? index : Math.max(0, Math.min(selected, next.length - 1))
++}
++
++// The previews of an app's windows stand side by side in a strip of slanted
++// slices, like the image picker's carousel: the selected one wide, the rest
++// narrow and overlapping. The strip is as wide as it is for any selection, so
++// moving the selection never moves what is under the pointer. options are the
++// selected slice's width (expanded), a narrow slice's width (slice), the
++// overlap between narrow slices (overlap), the most room there is (maxWidth)
++// and the least a slice may advance (minStep).
++function stripMetrics(count, options) {
++  var o = options || {}
++  var expanded = o.expanded > 0 ? o.expanded : 0
++  var overlap = o.overlap > 0 ? o.overlap : 0
++  var minStep = o.minStep > 0 ? o.minStep : 1
++  var slice = o.slice > 0 ? o.slice : 0
++  var step = slice - overlap
++  var others = Math.max(0, count - 1)
++  if (others > 0 && o.maxWidth > 0 && expanded + others * step > o.maxWidth) {
++    step = Math.max(minStep, (o.maxWidth - expanded) / others)
++    slice = step + overlap
++    // Past the narrowest slices the selected one gives way too.
++    if (expanded + others * step > o.maxWidth) expanded = Math.max(slice, o.maxWidth - others * step)
++  }
++  return { expanded: expanded, slice: slice, step: step, width: expanded + others * step }
++}
++
++// Where each slice stands for a selection, from the strip's left edge. A narrow
++// slice is centered against the selected one.
++function stripLayout(count, selected, options) {
++  var o = options || {}
++  var m = stripMetrics(count, o)
++  var height = o.expandedHeight > 0 ? o.expandedHeight : 0
++  var sliceHeight = o.sliceHeight > 0 ? o.sliceHeight : 0
++  var current = Math.max(0, Math.min(count - 1, selected))
++  var cards = []
++  for (var i = 0; i < count; i++) {
++    var chosen = i === current
++    var x = i <= current ? i * m.step : current * m.step + m.expanded + (i - current - 1) * m.step + (m.step - m.slice)
++    cards.push({
++      x: x,
++      y: chosen ? 0 : (height - sliceHeight) / 2,
++      width: chosen ? m.expanded : m.slice,
++      height: chosen ? height : sliceHeight,
++      selected: chosen
++    })
++  }
++  return { width: m.width, expanded: m.expanded, slice: m.slice, step: m.step, cards: cards }
++}
++
++// The slice at a point along the strip, as it stands for the current
++// selection, or -1 off either end. Where slices overlap the one in front takes
++// the point: the selected slice, then the ones nearer to it. A slice that is
++// picked this way spans the point once it is selected, so asking again with the
++// new selection gives the same slice.
++function stripIndexAt(count, selected, x, options) {
++  if (!(count > 0)) return -1
++  var layout = stripLayout(count, selected, options)
++  var current = Math.max(0, Math.min(count - 1, selected))
++  var chosen = layout.cards[current]
++  if (x >= chosen.x && x <= chosen.x + chosen.width) return current
++  if (x < 0 || x > layout.width) return -1
++  if (x < chosen.x) return Math.max(0, Math.min(current - 1, Math.floor(x / layout.step)))
++  for (var i = current + 1; i < count; i++) {
++    if (x <= layout.cards[i].x + layout.cards[i].width) return i
++  }
++  return count - 1
++}
+ 
+ // The window a click on the app brings forward, or -1 to launch it instead.
+ // The mode is the app's X-Omarchy-Dock-Click: "new" launches, since each
+@@ -302,6 +415,11 @@ if (typeof module !== "undefined") {
+     dropIndex: dropIndex,
+     pinsInOrder: pinsInOrder,
+     pickWindow: pickWindow,
++    indicatorSegments: indicatorSegments,
++    previewScale: previewScale,
++    previewSelection: previewSelection,
++    stripLayout: stripLayout,
++    stripIndexAt: stripIndexAt,
+     pickClickWindow: pickClickWindow
+   }
+ }
+diff --git a/DockWindow.qml b/DockWindow.qml
+index 5cebaa5af..98cbe9e82 100644
+--- a/DockWindow.qml
++++ b/DockWindow.qml
+@@ -259,18 +259,22 @@ PanelWindow {
+   onShownChanged: {
+     if (shown) return
+     closeMenu()
++    closePeek()
+     endMove()
+     window.revealed = false
+   }
++  onContentShownChanged: if (!contentShown) closePeek()
+   Component.onCompleted: if (dock) dock.readMode(workspaceId)
+ 
+   function openMenu(item, slot) {
++    closePeek()
+     window.settingsMenu = false
+     window.menuItem = item
+     window.menuSlot = slot
+   }
+ 
+   function openSettingsMenu(slot) {
++    closePeek()
+     window.menuItem = null
+     window.openSubmenu = ""
+     window.settingsMenu = true
+@@ -314,6 +318,60 @@ PanelWindow {
+     if (window.autohide) hideTimer.restart()
+   }
+ 
++  // The app whose slot the pointer rests on, if it has windows to show. The
++  // hand comes up after a short rest, so crossing the dock does not flash it,
++  // and swaps at once while it is already out.
++  property string peekWanted: ""
++  property Item peekWantedSlot: null
++
++  function wantPeek(key, slot) {
++    window.peekWanted = key
++    window.peekWantedSlot = slot
++    peekCloseTimer.stop()
++    peekOpenTimer.interval = peek.open ? 60 : 350
++    peekOpenTimer.restart()
++  }
++
++  function unwantPeek(key) {
++    if (window.peekWanted !== key) return
++    window.peekWanted = ""
++    window.peekWantedSlot = null
++    peekOpenTimer.stop()
++    peekCloseTimer.restart()
++  }
++
++  function closePeek() {
++    peekOpenTimer.stop()
++    peekCloseTimer.stop()
++    peek.hide()
++  }
++
++  Timer {
++    id: peekOpenTimer
++    onTriggered: {
++      var slot = window.peekWantedSlot
++      if (window.peekWanted === "" || !slot || !window.contentShown || window.menuOpen || window.dragging) return
++      var center = slot.mapToItem(window.contentItem, slot.width / 2, slot.height / 2)
++      peek.show(window.peekWanted, window.vertical ? center.y : center.x)
++    }
++  }
++
++  // Long enough to cross from the slot to the hand.
++  Timer {
++    id: peekCloseTimer
++    interval: 200
++    onTriggered: if (!peek.hovered && window.peekWanted === "") peek.hide()
++  }
++
++  Connections {
++    target: peek
++    function onHoveredChanged() {
++      if (peek.hovered) return
++      peekCloseTimer.restart()
++      if (window.autohide) hideTimer.restart()
++    }
++  }
++
+   // Places the menu inward of the dock, centered on a slot.
+   function popupX(slot, popup) {
+     if (!slot) return 0
+@@ -368,14 +426,16 @@ PanelWindow {
+     right: window.position !== "left"
+   }
+ 
+-  implicitWidth: window.vertical ? window.gap + window.slotSize + window.popupRoom + window.submenuRoom : 0
+-  implicitHeight: window.vertical ? 0 : window.gap + window.slotSize + window.popupRoom
++  // The hand of window previews needs more room than the menus do.
++  implicitWidth: window.vertical ? window.gap + window.slotSize + Math.max(window.popupRoom + window.submenuRoom, peek.reach) : 0
++  implicitHeight: window.vertical ? 0 : window.gap + window.slotSize + Math.max(window.popupRoom, peek.reach)
+ 
+   mask: Region {
+     item: window.contentShown ? body : null
+ 
+     Region { item: window.shown && window.autohide ? edgeTrigger : null }
+     Region { item: menu.visible ? menu : null }
++    Region { item: peek.open ? peek.area : null }
+     Region { item: submenu.visible ? submenu : null }
+   }
+ 
+@@ -386,7 +446,7 @@ PanelWindow {
+     // Long enough to cross a gap between the edge and the icons, no longer.
+     interval: 150
+     onTriggered: {
+-      if (!bodyHover.hovered && !edgeHover.hovered && !window.menuOpen && !window.dragging && !window.movingDock && !window.holdOpen) window.revealed = false
++      if (!bodyHover.hovered && !edgeHover.hovered && !peek.hovered && !window.menuOpen && !window.dragging && !window.movingDock && !window.holdOpen) window.revealed = false
+     }
+   }
+ 
+@@ -529,7 +589,8 @@ PanelWindow {
+     // one arriving with a switch of workspace, is where it belongs at once.
+     // Switching happens all day, and a dock sliding off as the windows come
+     // in says nothing about where either went.
+-    readonly property real tuckTarget: window.tucked ? window.slotSize + window.gap : 0
++    // The inward window indicators stay inside the hide region.
++    readonly property real tuckTarget: window.tucked ? window.slotSize + window.gap + Math.ceil(window.iconSize * 0.25) : 0
+     property real tuck: 0
+     // The workspace the dock has been placed on. It follows a switch only
+     // once everything the switch changes has settled, so whatever comes of
+@@ -619,6 +680,23 @@ PanelWindow {
+     }
+   }
+ 
++  WindowPeek {
++    id: peek
++    anchors.fill: parent
++    dock: window.dock
++    position: window.position
++    workspaceId: window.workspaceId
++    slotSize: window.slotSize
++    screenWidth: window.screen ? window.screen.width : window.width
++    screenHeight: window.screen ? window.screen.height : window.height
++    // The dock's inward edge, which the hand rises from.
++    edge: window.position === "top" ? body.y + body.height
++      : window.position === "left" ? body.x + body.width
++      : window.position === "right" ? body.x
++      : body.y
++    onDismissed: window.closePeek()
++  }
++
+   component Slot: Item {
+     id: slot
+ 
+@@ -766,6 +844,17 @@ PanelWindow {
+     property point pressPoint
+     property bool dragged: false
+     property real pulse: 1
++    readonly property int windowCount: modelData ? modelData.windows.length : 0
++    // A click acts on the app, so its previews stay away until the pointer
++    // leaves and comes back.
++    property bool peekMuted: false
++    readonly property bool wantsPeek: hovered && windowCount > 0 && !peekMuted && !pressed
++
++    onWantsPeekChanged: {
++      if (wantsPeek) window.wantPeek(key, appSlot)
++      else window.unwantPeek(key)
++    }
++    onHoveredChanged: if (!hovered) peekMuted = false
+ 
+     // Slots between where the dragged app was and where it would land step
+     // aside to make room; the dragged one follows the pointer.
+@@ -807,6 +896,7 @@ PanelWindow {
+       if (!window.dragging) {
+         if (Math.abs(delta) < Style.space(6)) return
+         window.closeMenu()
++        window.closePeek()
+         // The landing slot first: with the dragged slot set and no landing
+         // slot yet, every slot before it would count as in between and step
+         // aside for a moment.
+@@ -831,6 +921,8 @@ PanelWindow {
+     mouse.onCanceled: if (appSlot.lifted) window.endDrag()
+ 
+     mouse.onClicked: function(event) {
++      appSlot.peekMuted = true
++      window.closePeek()
+       // A drag ends in a release over the app, which is not a click on it.
+       if (appSlot.dragged) {
+         appSlot.dragged = false
+@@ -861,6 +953,22 @@ PanelWindow {
+       transformOrigin: window.popOrigin
+ 
+       Behavior on scale { NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }
++
++      // Follow the icon during drag, hover and launch feedback.
++      WindowIndicator {
++        z: -1
++        iconSize: window.iconSize
++        position: window.position
++        width: window.slotSize
++        height: window.slotSize
++        x: (parent.width - width) / 2
++        y: (parent.height - height) / 2
++        // Match the live preview by address, not by its index: the indicator
++        // may omit windows when the app has more than six.
++        segments: DockModel.indicatorSegments((appSlot.modelData ? appSlot.modelData.windows : []).map(function(w) {
++          return { address: w.address, minimized: w.minimized, activated: w.toplevel.activated }
++        }), peek.open && peek.key === appSlot.key ? peek.addresses[peek.selected] : null)
++      }
+     }
+ 
+     // With animations off it holds still rather than spinning through
+diff --git a/WindowIndicator.qml b/WindowIndicator.qml
+new file mode 100644
+index 000000000..182d0e008
+--- /dev/null
++++ b/WindowIndicator.qml
+@@ -0,0 +1,74 @@
++import QtQuick
++import QtQuick.Shapes
++import qs.Commons
++import qs.Commons as Commons
++
++// A miniature of the preview strip: one thin slanted slice per window, on
++// the icon's inward side. Fixed delegates let closing windows fade away.
++Item {
++  id: indicator
++
++  property var segments: []
++  property real iconSize: 36
++  property string position: "bottom"
++  readonly property int count: segments.length
++  readonly property bool previewing: segments.indexOf("previewed") >= 0
++  readonly property real gap: Math.max(2, iconSize / 18)
++  readonly property real length: Math.min(iconSize * 0.48,
++    (iconSize * 0.9 - Math.max(0, count - 1) * gap) / Math.max(1, count))
++  readonly property bool vertical: position === "left" || position === "right"
++  property color tint: Commons.Color.accent
++  property color backing: Commons.Color.background
++
++  Behavior on tint { ColorAnimation { duration: Style.duration(250) } }
++  Behavior on backing { ColorAnimation { duration: Style.duration(250) } }
++
++  Item {
++    id: line
++    width: indicator.count * indicator.length + Math.max(0, indicator.count - 1) * indicator.gap
++    height: Math.max(3, indicator.iconSize / 10)
++    x: indicator.vertical
++      ? (indicator.position === "left" ? indicator.width / 2 + indicator.iconSize * 0.65 : indicator.width / 2 - indicator.iconSize * 0.65) - width / 2
++      : (indicator.width - width) / 2
++    y: indicator.vertical ? (indicator.height - height) / 2
++      : (indicator.position === "top" ? indicator.height / 2 + indicator.iconSize * 0.65 : indicator.height / 2 - indicator.iconSize * 0.65) - height / 2
++    rotation: indicator.vertical ? 90 : 0
++
++    Behavior on width { NumberAnimation { duration: Style.duration(160); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut } }
++
++    Repeater {
++      model: 6
++      delegate: Shape {
++        id: segment
++        required property int index
++        readonly property string kind: indicator.segments[index] || "open"
++        x: index * (indicator.length + indicator.gap)
++        y: (line.height - height) / 2
++        width: Math.max(2, indicator.length)
++        // While browsing previews, only the matching window stands forward.
++        height: line.height * (kind === "previewed" ? 1.4 : kind === "focused" && !indicator.previewing ? 1 : 0.65)
++        opacity: index >= indicator.count ? 0 : kind === "previewed" ? 1
++          : kind === "minimized" ? 0.3 : indicator.previewing ? 0.45 : kind === "focused" ? 1 : 0.7
++        readonly property real skew: Math.min(width / 3, height * 0.6)
++        preferredRendererType: Shape.CurveRenderer
++        antialiasing: true
++
++        Behavior on x { NumberAnimation { duration: Style.duration(160); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut } }
++        Behavior on width { NumberAnimation { duration: Style.duration(160); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut } }
++        Behavior on height { NumberAnimation { duration: Style.duration(160); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut } }
++        Behavior on opacity { NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic } }
++
++        ShapePath {
++          fillColor: indicator.tint
++          strokeColor: Util.alpha(indicator.backing, 0.35)
++          strokeWidth: 1
++          startX: segment.skew; startY: 0
++          PathLine { x: segment.width; y: 0 }
++          PathLine { x: segment.width - segment.skew; y: segment.height }
++          PathLine { x: 0; y: segment.height }
++          PathLine { x: segment.skew; y: 0 }
++        }
++      }
++    }
++  }
++}
+diff --git a/WindowPeek.qml b/WindowPeek.qml
+new file mode 100644
+index 000000000..d87fad680
+--- /dev/null
++++ b/WindowPeek.qml
+@@ -0,0 +1,542 @@
++import QtQuick
++import QtQuick.Effects
++import QtQuick.Shapes
++import Quickshell
++import Quickshell.Wayland
++import qs.Commons
++import qs.Commons as Commons
++import qs.Ui
++import "DockModel.js" as DockModel
++
++// The windows of the app the pointer rests on, as a strip of live previews that
++// rises from its slot, shaped like the image picker's carousel: one slanted
++// slice for each window, the selected one wide and the others narrow and
++// dimmed, with the selected window's title below. The pointer picks the
++// selection as it moves along the strip; a click brings the window under it to
++// the front and a middle click closes it. Nothing is captured until the strip
++// is out.
++Item {
++  id: peek
++
++  property var dock: null
++  property string position: "bottom"
++  // The workspace in front of the user: a window elsewhere says where it is.
++  property int workspaceId: -1
++  // The dock's inward edge, which the strip rises from, across the dock.
++  property real edge: 0
++  // The width of a slot, which the pointer crosses on its way to the strip.
++  property real slotSize: 0
++  property real screenWidth: width
++  property real screenHeight: height
++
++  // The app whose windows are out, and its slot's center along the dock.
++  property string key: ""
++  property real anchor: 0
++  property bool open: false
++  // The slice that is wide: the one the pointer last rested on.
++  property int selected: 0
++  readonly property bool hovered: areaHover.hovered || sizeSlider.dragging
++  property alias area: area
++
++  // A slice was picked, or the app has no windows left to show.
++  signal dismissed()
++
++  readonly property bool vertical: position === "left" || position === "right"
++  // Whether the dock's edge is at the larger coordinate: the bottom, the right.
++  readonly property bool before: position === "bottom" || position === "right"
++
++  // Reserve control space before it appears, so revealing it never moves the
++  // selected window. Keep the layer surface at its maximum size during drag.
++  readonly property int controlGap: Style.spacing.md
++  readonly property int controlWidth: Style.space(vertical ? 132 : 40)
++  readonly property int controlHeight: Style.space(vertical ? 40 : 132)
++  readonly property int controlRoom: controlGap + (vertical ? controlHeight : controlWidth)
++  readonly property int labelGap: Style.space(8)
++  readonly property int labelHeight: Style.font.body + Style.spacing.md
++  readonly property int dockGap: Style.spacing.lg + Style.spacing.md * 2
++  readonly property int margin: Style.spacing.lg
++  readonly property int fringe: 3
++  readonly property real maximumScale: Math.max(0.2, Math.min(1.75,
++    (screenWidth - margin * 2 - (vertical ? slotSize + dockGap : controlRoom)) / Style.space(320),
++    (screenHeight - margin * 2 - slotSize - dockGap - labelGap - labelHeight - (vertical ? controlRoom : 0)) / Style.space(200)))
++  readonly property real minimumScale: Math.min(0.45, maximumScale)
++  readonly property real previewScale: Math.min(maximumScale, dock ? dock.previewScale : 1)
++  readonly property int expandedWidth: Math.round(Style.space(320) * previewScale)
++  readonly property int expandedHeight: Math.round(Style.space(200) * previewScale)
++  readonly property int sliceWidth: Math.round(Style.space(45) * previewScale)
++  readonly property int sliceHeight: Math.round(Style.space(180) * previewScale)
++  readonly property int sliceOverlap: Math.round(Style.space(12) * previewScale)
++  readonly property int skew: Math.round(Style.space(12) * previewScale)
++  readonly property int minStep: Math.max(3, Math.round(Style.space(10) * previewScale))
++  readonly property int blockHeight: expandedHeight + labelGap + labelHeight
++  readonly property int sideWidth: Math.min(expandedWidth + 8 * (sliceWidth - sliceOverlap),
++    Math.max(expandedWidth, screenWidth - slotSize - dockGap - margin * 2))
++  readonly property int reach: dockGap + (vertical
++    ? Math.min(Style.space(584) * maximumScale, screenWidth - slotSize - dockGap - margin * 2)
++    : Style.space(200) * maximumScale + labelGap + labelHeight) + margin + fringe
++
++  property bool controlsReady: false
++  property real heldControlX: 0
++  property real heldControlY: 0
++  readonly property real desiredControlX: vertical ? stripX + (stripWidth - controlWidth) / 2 : stripX + stripWidth + controlGap
++  readonly property real desiredControlY: vertical ? stripY + blockHeight + controlGap : stripY + (expandedHeight - controlHeight) / 2
++  readonly property real controlX: sizeSlider.dragging ? heldControlX : desiredControlX
++  readonly property real controlY: sizeSlider.dragging ? heldControlY : desiredControlY
++  readonly property bool controlsShown: open && controlsReady
++
++  onOpenChanged: {
++    if (open) return
++    controlsReady = false
++    sizeSlider.dragging = false
++  }
++  onKeyChanged: {
++    controlsReady = false
++  }
++
++  Timer {
++    id: resizeDelay
++    interval: 5000
++    running: peek.open && stripMouse.containsMouse && !peek.controlsReady
++    onTriggered: peek.controlsReady = true
++  }
++
++  readonly property var item: key && dock ? dock.itemFor(key) : null
++  // In the indicator's order: the windows in front of the user, then the minimized.
++  readonly property var windows: {
++    var list = item ? item.windows : []
++    return list.filter(function(window) { return !window.minimized })
++      .concat(list.filter(function(window) { return window.minimized }))
++  }
++  readonly property var byAddress: {
++    var map = {}
++    for (var i = 0; i < windows.length; i++) map[windows[i].address] = windows[i]
++    return map
++  }
++  property var addresses: []
++
++  readonly property var stripOptions: ({
++    expanded: expandedWidth,
++    slice: sliceWidth,
++    overlap: sliceOverlap,
++    expandedHeight: expandedHeight,
++    sliceHeight: sliceHeight,
++    minStep: minStep,
++    maxWidth: vertical ? sideWidth : Math.max(expandedWidth, width - margin * 2 - controlRoom)
++  })
++  readonly property var layout: DockModel.stripLayout(addresses.length, selected, stripOptions)
++
++  // Where the strip stands: along the dock it is centered on the slot, kept on
++  // screen; across it, it starts at the dock's inward edge.
++  readonly property real stripWidth: layout.width
++  readonly property real stripX: vertical
++    ? (before ? edge - dockGap - stripWidth : edge + dockGap)
++    : Math.max(margin, Math.min(width - margin - stripWidth - controlRoom, anchor - (stripWidth + controlRoom) / 2))
++  readonly property real stripY: vertical
++    ? Math.max(margin, Math.min(height - margin - blockHeight - controlRoom, anchor - (blockHeight + controlRoom) / 2))
++    : (before ? edge - dockGap - blockHeight : edge + dockGap)
++
++  function show(key, anchor) {
++    peek.key = key
++    peek.anchor = anchor
++    peek.syncCards()
++    if (peek.addresses.length === 0) return
++    // The window with the focus leads, or the first one.
++    var focused = -1
++    for (var i = 0; i < peek.windows.length && focused < 0; i++) {
++      if (peek.windows[i].toplevel.activated) focused = i
++    }
++    peek.selected = Math.max(0, focused)
++    peek.open = true
++  }
++
++  function hide() {
++    peek.open = false
++  }
++
++  // The slice under a point along the strip.
++  function indexAt(x) {
++    return DockModel.stripIndexAt(peek.addresses.length, peek.selected, x, peek.stripOptions)
++  }
++
++  // The slices follow this model rather than the windows themselves, so a
++  // window opening or closing leaves the other previews as they are.
++  ListModel { id: cardModel }
++
++  onWindowsChanged: {
++    peek.syncCards()
++    if (peek.open && peek.addresses.length === 0) peek.dismissed()
++  }
++
++  function syncCards() {
++    var next = peek.windows.map(function(window) { return String(window.address) })
++    var selection = DockModel.previewSelection(peek.addresses, peek.selected, next)
++    for (var i = 0; i < next.length; i++) {
++      if (i < cardModel.count && cardModel.get(i).address === next[i]) continue
++      var found = -1
++      for (var j = i + 1; j < cardModel.count; j++) {
++        if (cardModel.get(j).address === next[i]) { found = j; break }
++      }
++      if (found >= 0) cardModel.move(found, i, 1)
++      else cardModel.insert(i, { address: next[i] })
++    }
++    if (cardModel.count > next.length) cardModel.remove(next.length, cardModel.count - next.length)
++    peek.addresses = next
++    peek.selected = selection
++  }
++
++  // The strip grows out of its slot and fades in; it leaves faster than it came.
++  property real rise: open ? 1 : 0
++
++  Behavior on rise {
++    NumberAnimation {
++      duration: Style.duration(peek.open ? 180 : 120)
++      easing.type: Easing.Bezier
++      easing.bezierCurve: Style.easeOut
++    }
++  }
++
++  // The previews stop once the strip has gone.
++  onRiseChanged: {
++    if (rise > 0 || open) return
++    peek.key = ""
++    peek.syncCards()
++  }
++
++  // Everything the strip covers, and the way to it from its slot.
++  Item {
++    id: area
++
++    readonly property real boundsLeft: Math.min(peek.stripX, peek.controlsShown ? peek.controlX : peek.stripX) - peek.fringe
++    readonly property real boundsRight: Math.max(peek.stripX + peek.stripWidth, peek.controlsShown ? peek.controlX + peek.controlWidth : 0) + peek.fringe
++    readonly property real boundsTop: Math.min(peek.stripY, peek.controlsShown ? peek.controlY : peek.stripY) - peek.fringe
++    readonly property real boundsBottom: Math.max(peek.stripY + peek.blockHeight, peek.controlsShown ? peek.controlY + peek.controlHeight : 0) + peek.fringe
++    readonly property real across: peek.vertical
++      ? (peek.before ? peek.edge - boundsLeft : boundsRight - peek.edge)
++      : (peek.before ? peek.edge - boundsTop : boundsBottom - peek.edge)
++    readonly property real from: Math.min(peek.vertical ? boundsTop : boundsLeft, peek.anchor - peek.slotSize / 2)
++    readonly property real to: Math.max(peek.vertical ? boundsBottom : boundsRight, peek.anchor + peek.slotSize / 2)
++
++    x: peek.vertical ? (peek.before ? peek.edge - across : peek.edge) : from
++    y: peek.vertical ? from : (peek.before ? peek.edge - across : peek.edge)
++    width: peek.vertical ? across : to - from
++    height: peek.vertical ? to - from : across
++    visible: peek.rise > 0
++    opacity: peek.rise
++
++    transform: Scale {
++      origin.x: peek.vertical ? (peek.before ? area.width : 0) : peek.anchor - area.x
++      origin.y: peek.vertical ? peek.anchor - area.y : (peek.before ? area.height : 0)
++      xScale: 0.97 + 0.03 * peek.rise
++      yScale: xScale
++    }
++
++    HoverHandler { id: areaHover }
++
++    // The strip itself: one pointer area over all of it, which reads where
++    // along the strip the pointer is. Slices that move under the pointer do not
++    // take part, so a slice that is picked is still under it afterwards.
++    Item {
++      id: strip
++
++      x: peek.stripX - area.x
++      y: peek.stripY - area.y
++      width: peek.stripWidth
++      height: peek.expandedHeight
++
++      Repeater {
++        model: cardModel
++
++        delegate: Slice {}
++      }
++
++      MouseArea {
++        id: stripMouse
++        anchors.fill: parent
++        hoverEnabled: true
++        cursorShape: Qt.PointingHandCursor
++        acceptedButtons: Qt.LeftButton | Qt.MiddleButton
++        z: 200
++
++        onPositionChanged: function(mouse) {
++          var index = peek.indexAt(mouse.x)
++          if (index >= 0) peek.selected = index
++        }
++
++        onClicked: function(mouse) {
++          var index = peek.indexAt(mouse.x)
++          if (index < 0) return
++          peek.selected = index
++          var window = peek.byAddress[peek.addresses[index]]
++          if (!window) return
++          if (mouse.button === Qt.MiddleButton) {
++            window.toplevel.close()
++            return
++          }
++          peek.dock.bringForward(window)
++          peek.dismissed()
++        }
++      }
++    }
++
++    Rectangle {
++      id: resizeControl
++      x: peek.controlX - area.x
++      y: peek.controlY - area.y
++      width: peek.controlWidth
++      height: peek.controlHeight
++      radius: Style.cornerRadius
++      color: Util.alpha(Commons.Color.popups.background, 0.94)
++      visible: opacity > 0
++      enabled: peek.controlsShown
++      opacity: peek.controlsShown ? 1 : 0
++      Behavior on opacity { NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic } }
++
++      PanelSlider {
++        id: sizeSlider
++        width: Style.space(100)
++        height: Style.space(28)
++        x: peek.vertical ? Style.space(2) : (parent.width - width) / 2
++        y: peek.vertical ? (parent.height - height) / 2 : Style.space(36)
++        rotation: peek.vertical ? 0 : -90
++        value: peek.previewScale
++        minimum: peek.minimumScale
++        maximum: peek.maximumScale
++        step: 0.05
++        trackHeight: Style.space(3)
++        knobSize: Style.space(12)
++        trackColor: Util.alpha(Commons.Color.popups.text, 0.25)
++        fillColor: Commons.Color.accent
++        knobColor: Commons.Color.accent
++        onDraggingChanged: {
++          if (!dragging) return
++          peek.heldControlX = peek.desiredControlX
++          peek.heldControlY = peek.desiredControlY
++        }
++        onMoved: function(value) { if (peek.dock) peek.dock.setPreviewScale(value, false) }
++        onReleased: function(value) { if (peek.dock) peek.dock.setPreviewScale(value, true) }
++      }
++
++      Text {
++        textFormat: Text.PlainText
++        x: peek.vertical ? Style.space(102) : 0
++        y: peek.vertical ? 0 : parent.height - height - Style.space(5)
++        width: peek.vertical ? parent.width - x : parent.width
++        height: peek.vertical ? parent.height : Style.font.caption + Style.spacing.xs
++        text: Commons.I18n.formatNumber(Math.round(peek.previewScale * 100)) + "%"
++        color: Commons.Color.popups.text
++        font.family: Style.font.family
++        font.pixelSize: Style.font.caption
++        horizontalAlignment: Text.AlignHCenter
++        verticalAlignment: Text.AlignVCenter
++      }
++    }
++
++    // The selected window's title, under its slice.
++    Text {
++      readonly property var window: peek.byAddress[peek.addresses[peek.selected]] || null
++
++      x: peek.stripX - area.x + (peek.layout.cards[peek.selected] ? peek.layout.cards[peek.selected].x : 0)
++      y: peek.stripY - area.y + peek.expandedHeight + peek.labelGap
++      width: peek.layout.expanded
++      Behavior on x { enabled: !sizeSlider.dragging; NumberAnimation { duration: Style.duration(180); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut } }
++      Behavior on width { enabled: !sizeSlider.dragging; NumberAnimation { duration: Style.duration(180); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut } }
++      height: peek.labelHeight
++      verticalAlignment: Text.AlignTop
++      horizontalAlignment: Text.AlignHCenter
++      elide: Text.ElideRight
++      textFormat: Text.PlainText
++      text: window ? window.toplevel.title : ""
++      color: Commons.Color.imagePicker.text
++      style: Text.Outline
++      styleColor: Util.alpha(Commons.Color.background, 0.7)
++      font.family: Style.font.family
++      font.pixelSize: Style.font.body
++      font.weight: Font.DemiBold
++    }
++  }
++
++  component Slice: Item {
++    id: slice
++
++    required property int index
++    required property string address
++    readonly property var window: peek.byAddress[address] || null
++    readonly property var toplevel: window ? window.toplevel : null
++    readonly property var spec: peek.layout.cards[index] || null
++    readonly property bool chosen: !!spec && spec.selected
++    readonly property bool minimized: !!window && window.minimized
++    // The slanted outline, left leaning like the picker's.
++    readonly property real topLeft: peek.skew
++    readonly property real bottomRight: width - peek.skew
++
++    x: spec ? spec.x : 0
++    y: spec ? spec.y : 0
++    width: spec ? spec.width : 0
++    height: spec ? spec.height : 0
++    z: chosen ? 100 : 50 - Math.min(Math.abs(index - peek.selected), 40)
++
++    // Hit testing uses the target layout, independent of these moving slices.
++    Behavior on x {
++      enabled: peek.open && peek.rise > 0 && !sizeSlider.dragging
++      NumberAnimation { duration: Style.duration(180); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
++    }
++    Behavior on y {
++      enabled: peek.open && peek.rise > 0 && !sizeSlider.dragging
++      NumberAnimation { duration: Style.duration(180); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
++    }
++    Behavior on width {
++      enabled: peek.open && peek.rise > 0 && !sizeSlider.dragging
++      NumberAnimation { duration: Style.duration(180); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
++    }
++    Behavior on height {
++      enabled: peek.open && peek.rise > 0 && !sizeSlider.dragging
++      NumberAnimation { duration: Style.duration(180); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
++    }
++
++    Item {
++      id: maskShape
++
++      anchors.fill: parent
++      visible: false
++      layer.enabled: true
++
++      Shape {
++        anchors.fill: parent
++        antialiasing: true
++        preferredRendererType: Shape.CurveRenderer
++
++        ShapePath {
++          fillColor: "white"
++          strokeColor: "transparent"
++          startX: slice.topLeft; startY: 0
++
++          PathLine { x: slice.width; y: 0 }
++          PathLine { x: slice.bottomRight; y: slice.height }
++          PathLine { x: 0; y: slice.height }
++          PathLine { x: slice.topLeft; y: 0 }
++        }
++      }
++    }
++
++    Item {
++      anchors.fill: parent
++      layer.enabled: true
++      layer.smooth: true
++      layer.effect: MultiEffect {
++        maskEnabled: true
++        maskSource: maskShape
++        maskThresholdMin: 0.3
++        maskSpreadAtMin: 0.3
++      }
++
++      Rectangle { anchors.fill: parent; color: Commons.Color.background }
++
++      // Until the first frame arrives, and for a window that cannot be
++      // captured, the app's icon stands in.
++      Image {
++        anchors.centerIn: parent
++        width: Math.min(slice.width, slice.height) / 2
++        height: width
++        visible: !view.hasContent
++        source: !view.hasContent && peek.dock && peek.item ? peek.dock.iconFor(peek.item) : ""
++        sourceSize: Qt.size(width * 2, height * 2)
++        fillMode: Image.PreserveAspectFit
++        asynchronous: true
++        smooth: true
++        mipmap: true
++      }
++
++      // The selected slice shows the whole window; a narrow one a crop of its
++      // middle that fills it. A window with a translucent background is
++      // captured with its alpha, so the capture is drawn on its own layer: the
++      // backing under it is then blended with it, not overwritten.
++      Item {
++        anchors.fill: parent
++        layer.enabled: true
++
++        ScreencopyView {
++          id: view
++
++          readonly property real shape: implicitWidth > 0 && implicitHeight > 0 ? implicitWidth / implicitHeight : 1.6
++          // Blend between fitting the full window and filling a narrow slice.
++          property real fit: slice.chosen ? 1 : 0
++          Behavior on fit {
++            NumberAnimation { duration: Style.duration(180); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
++          }
++
++          anchors.centerIn: parent
++          width: fit * Math.min(slice.width, slice.height * shape)
++            + (1 - fit) * Math.max(slice.width, slice.height * shape)
++          height: width / shape
++          constraintSize: Qt.size(peek.expandedWidth, peek.expandedHeight)
++          captureSource: slice.toplevel
++          live: true
++        }
++      }
++
++      Rectangle {
++        anchors.fill: parent
++        color: Commons.Color.background
++        opacity: slice.chosen ? (slice.minimized ? 0.3 : 0) : (slice.minimized ? 0.62 : 0.42)
++        Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
++      }
++
++      // Where a window not in front of the user is: its workspace, or a bar for
++      // one that is minimized. Only the selected slice has room for it.
++      Rectangle {
++        readonly property bool away: !!slice.window && (slice.minimized || slice.window.workspaceId !== peek.workspaceId)
++
++        visible: opacity > 0
++        opacity: slice.chosen && away ? 1 : 0
++        Behavior on opacity { NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }
++        x: slice.topLeft + Style.spacing.sm
++        y: Style.spacing.sm
++        width: Math.max(height, place.implicitWidth + Style.spacing.md * 2)
++        height: Style.font.bodySmall + Style.spacing.sm * 2
++        radius: Style.cornerRadius
++        color: Util.alpha(Commons.Color.popups.background, 0.95)
++
++        Text {
++          id: place
++
++          anchors.centerIn: parent
++          visible: !slice.minimized
++          textFormat: Text.PlainText
++          text: slice.window && !slice.minimized ? Commons.I18n.formatNumber(slice.window.workspaceId) : ""
++          color: Commons.Color.popups.text
++          font.family: Style.font.family
++          font.pixelSize: Style.font.bodySmall
++        }
++
++        Rectangle {
++          anchors.centerIn: parent
++          anchors.verticalCenterOffset: parent.height / 5
++          visible: slice.minimized
++          width: Math.round(parent.width * 0.6)
++          height: Math.max(2, Math.round(Style.font.bodySmall / 6))
++          color: Commons.Color.popups.text
++        }
++      }
++    }
++
++    Shape {
++      anchors.fill: parent
++      antialiasing: true
++      preferredRendererType: Shape.CurveRenderer
++
++      ShapePath {
++        fillColor: "transparent"
++        strokeColor: slice.chosen ? Commons.Color.imagePicker.selectedBorder : Commons.Color.imagePicker.unselectedBorder
++        strokeWidth: slice.chosen ? 3 : 1
++        Behavior on strokeColor { ColorAnimation { duration: Style.duration(180); easing.type: Easing.InOutQuad } }
++        Behavior on strokeWidth { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
++        startX: slice.topLeft; startY: 0
++
++        PathLine { x: slice.width; y: 0 }
++        PathLine { x: slice.bottomRight; y: slice.height }
++        PathLine { x: 0; y: slice.height }
++        PathLine { x: slice.topLeft; y: 0 }
++      }
++    }
++  }
++}

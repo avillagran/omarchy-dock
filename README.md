@@ -15,21 +15,30 @@ Live window previews and small slanted window indicators for Omarchy's floating-
 ## Install
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/avillagran/omarchy-dock/v0.1.1/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/avillagran/omarchy-dock/v0.2.0/install.sh | bash
 ```
 
 Run from a terminal in your Omarchy desktop session. The installer downloads a pinned source archive, verifies its SHA-256, and asks for sudo only to apply the file transaction. The shell restarts afterward.
 
-This is a source overlay for the built-in dock, not a marketplace plugin. It replaces five files under `/usr/share/omarchy/shell/plugins/dock` and keeps their previous contents under `/var/lib/omarchy-dock-overlay`. It does not change your pins or dock position. Omarchy package upgrades may replace the overlay. Reinstall only when the installer recognizes the package revision; it stops on unrecognized or locally edited dock files.
+This is a source overlay for the built-in dock, not a marketplace plugin. It replaces five files (and removes an unowned leftover `Halo.qml`) under `/usr/share/omarchy/shell/plugins/dock` and keeps their previous contents under `/var/lib/omarchy-dock-overlay`. It does not change your pins or dock position. Omarchy package upgrades may replace the overlay. Reinstall only when the installer recognizes the package revision; it stops on unrecognized or locally edited dock files.
 
-Supported source revisions are Omarchy 4.5.0 (`ac2690cd7`) and quattro (`ac6cb9c71`). Compatibility is checked against the actual file hashes, not just the package version or CPU architecture. x86_64 and aarch64 use the same QML sources.
+Supported builds:
+
+- Omarchy 4.5.0 (`ac2690cd7`)
+- Omarchy 4.6.0-rc1 (the packaged `4.6.0rc1` dock, tag `v4.6.0-rc1`, `745271ccd`)
+- quattro as of `cb80d8026`
+- Newer quattro builds, when the bundled patch (`variants/quattro.patch`) applies cleanly to the installed files. The installer applies it to a scratch copy first with `patch --dry-run --fuzz=0` (offsets are fine, fuzz is not). If anything fails to apply, nothing is changed.
+
+Compatibility is checked against the actual file hashes, not just the package version or CPU architecture. x86_64 and aarch64 use the same QML sources. `--check` tells you which path would be used (an exact build or the patch) or why the installer refuses. The patch path needs the `patch` tool (part of `base-devel`).
+
+Leftovers of an older hand-copied overlay (`WindowIndicator.qml`, `WindowPeek.qml` and the unused `Halo.qml`) are common after a package upgrade. When the three package files are recognized and no package owns the leftovers (`pacman -Qo`), the installer backs them up into the receipt directory first; `Halo.qml` is then removed, and the other two are replaced. Uninstall puts them back as they were. Leftovers that a package owns stop the install.
 
 The standard clone API does not expose the dock's app library and configuration access on these revisions, so this preview release uses an explicit, reversible overlay rather than a partially functioning third-party clone.
 
 ## Uninstall
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/avillagran/omarchy-dock/v0.1.1/install.sh | bash -s -- --uninstall
+curl -fsSL https://raw.githubusercontent.com/avillagran/omarchy-dock/v0.2.0/install.sh | bash -s -- --uninstall
 ```
 
 This restores the exact files present before the first managed installation. If an Omarchy update or local edit has changed any managed file, uninstall stops rather than overwriting it. Backups remain available for inspection.
@@ -46,7 +55,7 @@ cd omarchy-dock
 ./scripts/install-local.sh --uninstall
 ```
 
-The two source variants are in `variants/`; their original and installed file hashes are in `variants.json`. `scripts/apply.py` validates the complete transaction before changing the dock. It rejects symlinks and preserves package updates, supports upgrades without replacing the original backup, and rolls back if a write fails.
+The source variants are in `variants/`; their original and installed file hashes are in `variants.json`, and `variants/quattro.patch` is the fallback for newer quattro builds. The receipt records the before and after hashes, so uninstall restores the exact previous files and refuses if any of them changed since. `scripts/apply.py` validates the complete transaction before changing the dock. It rejects symlinks and preserves package updates, supports upgrades without replacing the original backup, and rolls back if a write fails.
 
 ## Development
 
@@ -54,6 +63,6 @@ The two source variants are in `variants/`; their original and installed file ha
 python3 -m unittest discover -s tests -v
 ```
 
-Tests use small retained fixture directories under `~/.cache/omarchy-dock-tests` (or `$TMPDIR`) and never recursively remove trees. No live desktop is changed by these tests.
+`tests/fixtures/` holds the stock dock files of each supported build, used as realistic originals. Tests use small retained fixture directories under `~/.cache/omarchy-dock-tests` (or `$TMPDIR`) and never recursively remove trees. No live desktop is changed by these tests.
 
 The code is based on [Omarchy](https://github.com/omacom/omarchy), under its MIT license. The upstream contribution contains the dock changes only; this repository adds distribution and rollback tooling.

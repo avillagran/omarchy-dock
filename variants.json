@@ -16,6 +16,40 @@
       "WindowPeek.qml": "0d7bf5849d35043a1020f7096ebbc4488c972db8dee4a9a0d2e4f1af9933696a"
     }
   },
+  "4.6.0-rc1": {
+    "sourceCommit": "745271ccd293fc2e7a233b269004a9926a5c6cb4",
+    "original": {
+      "Dock.qml": "9bdb00f86e065edf353e823b82edcde00d763d9019a721b7cbcdf398f359e7ac",
+      "DockWindow.qml": "f3ce7a828c3023137dcd4f606d018c94dac35fd3e69090b1db84dec2cd954aba",
+      "DockModel.js": "474eda457dfa826e4d1c60e8d1b20bf44adeca91737ca4558032354fb63657e0",
+      "WindowIndicator.qml": null,
+      "WindowPeek.qml": null
+    },
+    "payload": {
+      "Dock.qml": "7898a6a00daa1a830bbe999ca6ba41bf99e85e98edc4b1aabfb8f2153333b166",
+      "DockWindow.qml": "cca34ea5b9151871332fdae73f954402d05b2e9c0c4ac64d75ccf1eac864eb93",
+      "DockModel.js": "2694f7f35cc31cc8e338792225bcabb8aeb33d63f4ca07aeb07438082c6055b0",
+      "WindowIndicator.qml": "9006521c4581882b74f73334bd7611c900effaad93ba64203d316aeb300400f4",
+      "WindowPeek.qml": "152edbcebaecadead497b243be76029eb6496e06aa8946c157bc80b4c25986c4"
+    }
+  },
+  "quattro-cb80d80": {
+    "sourceCommit": "cb80d8026fd03a6f997530769d48621bc3c0981b",
+    "original": {
+      "Dock.qml": "45e0f4ef423c3313c9017a91abb17dc055933dc0433079970e1195c1ed223f81",
+      "DockWindow.qml": "c3649e81bb9ef23e46869c5012d5a7a2f5a49c4cde7ad0efec8bd5d79a53b07e",
+      "DockModel.js": "f43ca688daef5b49f2fe3dd8eb07b2905660ed4c22b52a96f1feb83492c3cd8c",
+      "WindowIndicator.qml": null,
+      "WindowPeek.qml": null
+    },
+    "payload": {
+      "Dock.qml": "a8cf33aac816cbe0b76ee2825ffa7e3ca4ce7378fc0bbe961168ff5d5a47e6a9",
+      "DockWindow.qml": "a0543430bdb2d8746bc2a8323eebc9867ccea7014c99f1d784dfeade48d89a71",
+      "DockModel.js": "b0625a288b1c1c5dc7847e8c83443c8c0a077ff2a0f4981b0b150fc317b49961",
+      "WindowIndicator.qml": "9006521c4581882b74f73334bd7611c900effaad93ba64203d316aeb300400f4",
+      "WindowPeek.qml": "152edbcebaecadead497b243be76029eb6496e06aa8946c157bc80b4c25986c4"
+    }
+  },
   "quattro": {
     "sourceCommit": "ac6cb9c712848741f994d7ecbaccdbab90b526e8",
     "original": {
