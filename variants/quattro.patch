@@ -24,10 +24,10 @@ index 0529cd24d..08234b439 100644
  
    // Entries that can claim a terminal app's window: those run in a terminal,
 diff --git a/DockModel.js b/DockModel.js
-index 9406de650..60639f70a 100644
+index 9406de650..707df288b 100644
 --- a/DockModel.js
 +++ b/DockModel.js
-@@ -262,6 +262,119 @@ function pickWindow(windows, workspaceId) {
+@@ -262,6 +262,127 @@ function pickWindow(windows, workspaceId) {
    return order[0]
  }
  
@@ -98,7 +98,15 @@ index 9406de650..60639f70a 100644
 +    step = Math.max(minStep, (o.maxWidth - expanded) / others)
 +    slice = step + overlap
 +    // Past the narrowest slices the selected one gives way too.
-+    if (expanded + others * step > o.maxWidth) expanded = Math.max(slice, o.maxWidth - others * step)
++    if (expanded + others * step > o.maxWidth) {
++      expanded = Math.min(o.maxWidth, Math.max(slice, o.maxWidth - others * step))
++      // With more windows than even the narrowest slices fit, every slice
++      // narrows further, so each stays on the surface and within reach.
++      if (expanded + others * step > o.maxWidth) {
++        step = Math.max(0, (o.maxWidth - expanded) / others)
++        slice = step + overlap
++      }
++    }
 +  }
 +  return { expanded: expanded, slice: slice, step: step, width: expanded + others * step }
 +}
@@ -147,7 +155,7 @@ index 9406de650..60639f70a 100644
  
  // The window a click on the app brings forward, or -1 to launch it instead.
  // The mode is the app's X-Omarchy-Dock-Click: "new" launches, since each
-@@ -302,6 +415,11 @@ if (typeof module !== "undefined") {
+@@ -302,6 +423,11 @@ if (typeof module !== "undefined") {
      dropIndex: dropIndex,
      pinsInOrder: pinsInOrder,
      pickWindow: pickWindow,

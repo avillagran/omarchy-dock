@@ -11,7 +11,7 @@
     "payload": {
       "Dock.qml": "41865719ca278f66cd30130b54bab824e6dcc4a89c3cdb410644a93916758e48",
       "DockWindow.qml": "90cfca977bfbb91523fd5f709bd9fd34ba149e338030babcb152843e823df72b",
-      "DockModel.js": "2eec162d17db16a4e18a610b3f4a88cabb381ba234c77e7fe26c9bd84c304273",
+      "DockModel.js": "c83b627f72400e1f1a5695f93551c37321c032198ca8582b8dd3e4faa156a739",
       "WindowIndicator.qml": "9006521c4581882b74f73334bd7611c900effaad93ba64203d316aeb300400f4",
       "WindowPeek.qml": "0d7bf5849d35043a1020f7096ebbc4488c972db8dee4a9a0d2e4f1af9933696a"
     }
@@ -28,7 +28,7 @@
     "payload": {
       "Dock.qml": "7898a6a00daa1a830bbe999ca6ba41bf99e85e98edc4b1aabfb8f2153333b166",
       "DockWindow.qml": "cca34ea5b9151871332fdae73f954402d05b2e9c0c4ac64d75ccf1eac864eb93",
-      "DockModel.js": "2694f7f35cc31cc8e338792225bcabb8aeb33d63f4ca07aeb07438082c6055b0",
+      "DockModel.js": "1114ce85e2e00b8681dd0b4a2bee26e228a68cd9d3e38967c39741b914c03d3e",
       "WindowIndicator.qml": "9006521c4581882b74f73334bd7611c900effaad93ba64203d316aeb300400f4",
       "WindowPeek.qml": "152edbcebaecadead497b243be76029eb6496e06aa8946c157bc80b4c25986c4"
     }
@@ -45,7 +45,7 @@
     "payload": {
       "Dock.qml": "a8cf33aac816cbe0b76ee2825ffa7e3ca4ce7378fc0bbe961168ff5d5a47e6a9",
       "DockWindow.qml": "a0543430bdb2d8746bc2a8323eebc9867ccea7014c99f1d784dfeade48d89a71",
-      "DockModel.js": "b0625a288b1c1c5dc7847e8c83443c8c0a077ff2a0f4981b0b150fc317b49961",
+      "DockModel.js": "bfa961f6ee384760254bea33e62618a7aa64a9e0a5b4f49667d1deed2876beef",
       "WindowIndicator.qml": "9006521c4581882b74f73334bd7611c900effaad93ba64203d316aeb300400f4",
       "WindowPeek.qml": "152edbcebaecadead497b243be76029eb6496e06aa8946c157bc80b4c25986c4"
     }
@@ -62,7 +62,7 @@
     "payload": {
       "Dock.qml": "9231a87ea0ab08b4a02eab654449b09d9f41118b61b386240203a6e955ad18ae",
       "DockWindow.qml": "cca34ea5b9151871332fdae73f954402d05b2e9c0c4ac64d75ccf1eac864eb93",
-      "DockModel.js": "70680d59f89ab19f959f103192498e1874fe0cf835290f04e9f79878dc4f3425",
+      "DockModel.js": "1684bc964927d05b7cee946c463a49fbb71d601e887e7ed3d431aebe6bd60068",
       "WindowIndicator.qml": "9006521c4581882b74f73334bd7611c900effaad93ba64203d316aeb300400f4",
       "WindowPeek.qml": "0d7bf5849d35043a1020f7096ebbc4488c972db8dee4a9a0d2e4f1af9933696a"
     }
