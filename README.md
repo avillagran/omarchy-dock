@@ -33,6 +33,8 @@ Compatibility is checked against the actual file hashes, not just the package ve
 
 Leftovers of an older hand-copied overlay (`WindowIndicator.qml`, `WindowPeek.qml` and the unused `Halo.qml`) are common after a package upgrade. When the three package files are recognized and no package owns the leftovers (`pacman -Qo`), the installer backs them up into the receipt directory first; `Halo.qml` is then removed, and the other two are replaced. Uninstall puts them back as they were. Leftovers that a package owns stop the install.
 
+If a package upgrade already replaced the overlay with stock files, the old receipt is stale: `--check` says so, install archives the receipt and its backups into `archive-<timestamp>/` under `/var/lib/omarchy-dock-overlay` (moved, never deleted) before a fresh install, and `--uninstall` archives them and reports the dock is already stock without restoring old backups. Files that match neither the receipt nor a known stock set are treated as local edits and refused.
+
 The standard clone API does not expose the dock's app library and configuration access on these revisions, so this preview release uses an explicit, reversible overlay rather than a partially functioning third-party clone.
 
 ## Uninstall

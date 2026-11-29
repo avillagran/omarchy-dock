@@ -11,10 +11,12 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 FILES = ('Dock.qml', 'DockWindow.qml', 'DockModel.js', 'WindowIndicator.qml', 'WindowPeek.qml')
 # Files an older hand-copied overlay may leave behind after a package upgrade.
 # The first two are payload files; Halo.qml is unreferenced and is removed.
+PACKAGE = ('Dock.qml', 'DockWindow.qml', 'DockModel.js')
 STRAYS = ('WindowIndicator.qml', 'WindowPeek.qml')
 EXTRAS = ('Halo.qml',)
 ALL = FILES + EXTRAS
@@ -109,6 +111,36 @@ def patched_payload(bundle, current, strays):
         remove_flat_dir(scratch)
 
 
+def archive_receipt(state):
+    """Move a stale receipt and its backups into a timestamped subdirectory; never delete."""
+    stamp = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
+    destination = state / ('archive-' + stamp)
+    suffix = 0
+    while destination.exists():
+        suffix += 1
+        destination = state / f'archive-{stamp}-{suffix}'
+    destination.mkdir(mode=0o700)
+    for entry in sorted(state.iterdir()):
+        if entry.name == 'receipt.json' or entry.name.startswith('original-'):
+            plain_path(entry)
+            os.rename(entry, destination / entry.name)
+    return destination
+
+
+def replaced_by_package(bundle, target, variants, current, owner):
+    """True when the package files are stock: an exact known original, or owned and patchable."""
+    for spec in variants.values():
+        if all(digest(current[name]) == spec['original'][name] for name in PACKAGE):
+            return True
+    if any(current[name] is None for name in PACKAGE) or not all(owner(target / name) for name in PACKAGE):
+        return False
+    try:
+        patched_payload(bundle, current, {name for name in STRAYS if current[name] is not None})
+    except ValueError:
+        return False
+    return True
+
+
 def apply(bundle, target=TARGET, state=STATE, uninstall=False, check=False, owner=pacman_owns):
     bundle, target, state = map(plain_path, (bundle, target, state))
     if not target.is_dir():
@@ -122,6 +154,7 @@ def apply(bundle, target=TARGET, state=STATE, uninstall=False, check=False, owne
         current = {name: read_file(target / name) for name in ALL}
         receipt_raw = read_file(state / 'receipt.json')
         receipt = json.loads(receipt_raw) if receipt_raw is not None else None
+        stale = False
         if receipt:
             if set(receipt['installed']) not in (set(FILES), set(ALL)) or set(receipt['original']) != set(receipt['installed']):
                 raise ValueError('Invalid installation receipt')
@@ -129,10 +162,25 @@ def apply(bundle, target=TARGET, state=STATE, uninstall=False, check=False, owne
             for name in EXTRAS:
                 receipt['original'].setdefault(name, {'sha256': None, 'mode': 0o644})
                 receipt['installed'].setdefault(name, None)
+            if any(digest(current[name]) != receipt['installed'][name] for name in PACKAGE):
+                # A package update may have replaced the overlay with stock files; the old
+                # receipt is then stale. Anything else is a local edit and stays refused.
+                variants = json.loads((bundle / 'variants.json').read_text())
+                if not replaced_by_package(bundle, target, variants, current, owner):
+                    raise ValueError('A dock file changed since installation and is not a known stock file; '
+                                     'refusing to overwrite it. A local edit may have replaced the overlay.')
+                stale = True
+                receipt = None
+        if receipt:
             for name in ALL:
                 if digest(current[name]) != receipt['installed'][name]:
                     raise ValueError(f'{name} changed since installation; refusing to overwrite it. '
                                      'A package update or local edit may have replaced the overlay.')
+        if stale and uninstall:
+            archived = archive_receipt(state)
+            print(f'The dock is already stock: the previous overlay was replaced by a package update. '
+                  f'Its receipt and backups were archived in {archived}.')
+            return
         if uninstall:
             if not receipt:
                 print('No managed dock overlay is installed.')
@@ -172,7 +220,8 @@ def apply(bundle, target=TARGET, state=STATE, uninstall=False, check=False, owne
             # Leftovers of an older overlay that no package owns are backed up and replaced.
             strays = set()
             if not receipt:
-                payload_hashes = [spec['payload'] for spec in variants.values()]
+                # Only the payload we are about to install is not a leftover; any other copy is.
+                payload_hashes = [variants[matches[0]]['payload']] if matches else []
                 for name in STRAYS + EXTRAS:
                     if current[name] is None or any(digest(current[name]) == hashes.get(name) for hashes in payload_hashes):
                         continue
@@ -204,11 +253,16 @@ def apply(bundle, target=TARGET, state=STATE, uninstall=False, check=False, owne
             for name in sorted(strays):
                 notes.append(f'backed up unowned leftover {name}' + ('; it is removed' if name in EXTRAS else '; it is replaced'))
         if check:
+            if stale:
+                print('Stale receipt: previous overlay was replaced by a package update; its receipt will be archived.')
             print(f'Compatible dock: {how}; no files changed.')
             for note in notes:
                 print(f'  would have {note}')
             return
         state.mkdir(mode=0o700, exist_ok=True)
+        if stale:
+            archived = archive_receipt(state)
+            print(f'Previous overlay was replaced by a package update; its receipt and backups were archived in {archived}.')
         if not uninstall and receipt is None:
             original = {}
             for name, data in current.items():

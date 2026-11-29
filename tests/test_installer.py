@@ -318,6 +318,86 @@ class RealVariantTests(unittest.TestCase):
         self.run_apply(uninstall=True)
         self.assertEqual(self.snapshot(), before)
 
+    def stale_receipt(self, variant='4.6.0-rc1'):
+        """An old 4.5.0 overlay, then a package upgrade that restored stock package files."""
+        self.stock('4.5.0')
+        self.run_apply()
+        for name in overlay.PACKAGE:
+            (self.target / name).write_bytes((FIXTURES / variant / name).read_bytes())
+        (self.target / 'Halo.qml').write_bytes(b'old halo')
+        self.old_receipt = (self.state / 'receipt.json').read_bytes()
+        return self.snapshot()
+
+    def archives(self):
+        return sorted(self.state.glob('archive-*'))
+
+    def test_stale_receipt_check_reports_and_changes_nothing(self):
+        before = self.stale_receipt()
+        state_before = sorted(p.name for p in self.state.iterdir())
+        output = self.run_apply(check=True)
+        self.assertIn('previous overlay was replaced by a package update; its receipt will be archived', output)
+        self.assertIn('4.6.0-rc1, exact file match', output)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(sorted(p.name for p in self.state.iterdir()), state_before)
+
+    def test_stale_receipt_is_archived_and_a_fresh_install_follows(self):
+        before = self.stale_receipt()
+        old_backups = {p.name: p.read_bytes() for p in self.state.glob('original-*')}
+        output = self.run_apply()
+        self.assertIn('archived', output)
+        (archive,) = self.archives()
+        self.assertEqual((archive / 'receipt.json').read_bytes(), self.old_receipt)
+        self.assertEqual({p.name: p.read_bytes() for p in archive.glob('original-*')}, old_backups)
+        self.assertEqual(self.receipt()['variant'], '4.6.0-rc1')
+        self.assertFalse((self.target / 'Halo.qml').exists())
+        for name in overlay.FILES:
+            self.assertEqual((self.target / name).read_bytes(), (REPO / 'variants/4.6.0-rc1' / name).read_bytes())
+        # The leftovers are the fresh receipt's baseline, not the archived one's.
+        self.assertEqual((self.state / 'original-Halo.qml').read_bytes(), b'old halo')
+        self.assertEqual((self.state / 'original-WindowPeek.qml').read_bytes(), before['WindowPeek.qml'])
+        self.run_apply(uninstall=True)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(len(self.archives()), 1)
+
+    def test_stale_receipt_uninstall_archives_and_keeps_package_files(self):
+        before = self.stale_receipt()
+        output = self.run_apply(uninstall=True)
+        self.assertIn('already stock', output)
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse((self.state / 'receipt.json').exists())
+        self.assertFalse(list(self.state.glob('original-*')))
+        (archive,) = self.archives()
+        self.assertEqual((archive / 'receipt.json').read_bytes(), self.old_receipt)
+        self.assertIn('No managed dock overlay', self.run_apply(uninstall=True))
+
+    def test_stale_receipt_matching_a_patchable_owned_build(self):
+        self.stale_receipt('quattro-cb80d80')
+        dock = (self.target / 'Dock.qml').read_text()
+        (self.target / 'Dock.qml').write_text('// A newer build.\n' + dock)
+        owned = lambda path: path.name in overlay.PACKAGE
+        self.assertIn('will be archived', self.run_apply(owner=owned, check=True))
+        self.run_apply(owner=owned)
+        self.assertEqual(self.receipt()['variant'], 'patch')
+        self.assertEqual(len(self.archives()), 1)
+
+    def test_changed_files_matching_neither_receipt_nor_stock_are_refused(self):
+        self.stale_receipt()
+        (self.target / 'Dock.qml').write_bytes(b'a local edit')
+        before = self.snapshot()
+        state_before = {p.name: p.read_bytes() for p in self.state.iterdir() if p.is_file()}
+        for kwargs in ({}, {'check': True}, {'uninstall': True}):
+            with self.assertRaises(ValueError):
+                self.run_apply(**kwargs)
+            self.assertEqual(self.snapshot(), before)
+            self.assertEqual({p.name: p.read_bytes() for p in self.state.iterdir() if p.is_file()}, state_before)
+            self.assertFalse(self.archives())
+
+    def test_main_stale_uninstall_exits_zero(self):
+        self.stale_receipt()
+        argv = ['apply.py', '--bundle', str(REPO), '--target', str(self.target), '--state', str(self.state), '--uninstall']
+        with patch('sys.argv', argv), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(overlay.main(), 0)
+
     def test_main_reports_refusals_on_stderr(self):
         self.stock('quattro-cb80d80')
         (self.target / 'DockModel.js').write_bytes(b'changed')
