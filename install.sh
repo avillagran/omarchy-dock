@@ -1,8 +1,8 @@
 #!/bin/bash
 # Download and verify the immutable source bundle before requesting sudo.
 set -euo pipefail
-revision=6af9f908ebbf506d8ff65f1f240c76e8bffc9f54
-checksum=ca696da82d3bddf8652f8c7adb1d0e9335c182c3518d33d693eb74d61a4f3dd6
+revision=7a4f0216f32caf2c9a73f252f1a8be2f71c848b5
+checksum=f4012332cda5f7b29391897dfb5c427e7baf4b90f9578ffa2737c0db7e40c0ef
 case "${1:-}" in
   '' | --check | --uninstall) ;;
   *) echo 'Usage: install.sh [--check|--uninstall]' >&2; exit 1 ;;
