@@ -1,10 +1,8 @@
 #!/bin/bash
 # Download and verify the immutable source bundle before requesting sudo.
 set -euo pipefail
-# TODO(v0.2.0): the pin below is still v0.1.1. After the release commit is pushed and
-# tagged, set revision to that commit and checksum to the sha256 of its codeload tarball.
-revision=08f86fea384b793456ce01a64cd781bcad34a37f
-checksum=b943772e9d61c2bf56bd1a9bcd9cc1a595f444a7d7b3942e883b811e9c4d6a85
+revision=6af9f908ebbf506d8ff65f1f240c76e8bffc9f54
+checksum=ca696da82d3bddf8652f8c7adb1d0e9335c182c3518d33d693eb74d61a4f3dd6
 case "${1:-}" in
   '' | --check | --uninstall) ;;
   *) echo 'Usage: install.sh [--check|--uninstall]' >&2; exit 1 ;;
