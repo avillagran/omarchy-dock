@@ -1,5 +1,5 @@
 diff --git a/Dock.qml b/Dock.qml
-index 0529cd24d..08234b439 100644
+index 7f3ae7062..46530e1be 100644
 --- a/Dock.qml
 +++ b/Dock.qml
 @@ -43,6 +43,20 @@ Item {
@@ -168,7 +168,7 @@ index 9406de650..707df288b 100644
    }
  }
 diff --git a/DockWindow.qml b/DockWindow.qml
-index 5cebaa5af..98cbe9e82 100644
+index 581e65946..f1c2d87a0 100644
 --- a/DockWindow.qml
 +++ b/DockWindow.qml
 @@ -259,18 +259,22 @@ PanelWindow {
@@ -283,7 +283,7 @@ index 5cebaa5af..98cbe9e82 100644
      }
    }
  
-@@ -529,7 +589,8 @@ PanelWindow {
+@@ -535,7 +595,8 @@ PanelWindow {
      // one arriving with a switch of workspace, is where it belongs at once.
      // Switching happens all day, and a dock sliding off as the windows come
      // in says nothing about where either went.
@@ -293,7 +293,7 @@ index 5cebaa5af..98cbe9e82 100644
      property real tuck: 0
      // The workspace the dock has been placed on. It follows a switch only
      // once everything the switch changes has settled, so whatever comes of
-@@ -619,6 +680,23 @@ PanelWindow {
+@@ -625,6 +686,23 @@ PanelWindow {
      }
    }
  
@@ -317,7 +317,7 @@ index 5cebaa5af..98cbe9e82 100644
    component Slot: Item {
      id: slot
  
-@@ -766,6 +844,17 @@ PanelWindow {
+@@ -772,6 +850,17 @@ PanelWindow {
      property point pressPoint
      property bool dragged: false
      property real pulse: 1
@@ -335,7 +335,7 @@ index 5cebaa5af..98cbe9e82 100644
  
      // Slots between where the dragged app was and where it would land step
      // aside to make room; the dragged one follows the pointer.
-@@ -807,6 +896,7 @@ PanelWindow {
+@@ -813,6 +902,7 @@ PanelWindow {
        if (!window.dragging) {
          if (Math.abs(delta) < Style.space(6)) return
          window.closeMenu()
@@ -343,7 +343,7 @@ index 5cebaa5af..98cbe9e82 100644
          // The landing slot first: with the dragged slot set and no landing
          // slot yet, every slot before it would count as in between and step
          // aside for a moment.
-@@ -831,6 +921,8 @@ PanelWindow {
+@@ -837,6 +927,8 @@ PanelWindow {
      mouse.onCanceled: if (appSlot.lifted) window.endDrag()
  
      mouse.onClicked: function(event) {
@@ -352,7 +352,7 @@ index 5cebaa5af..98cbe9e82 100644
        // A drag ends in a release over the app, which is not a click on it.
        if (appSlot.dragged) {
          appSlot.dragged = false
-@@ -861,6 +953,22 @@ PanelWindow {
+@@ -867,6 +959,22 @@ PanelWindow {
        transformOrigin: window.popOrigin
  
        Behavior on scale { NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }

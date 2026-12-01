@@ -26,6 +26,7 @@ Supported builds:
 
 - Omarchy 4.5.0 (`ac2690cd7`)
 - Omarchy 4.6.0-rc1 (the packaged `4.6.0rc1` dock, tag `v4.6.0-rc1`, `745271ccd`)
+- Omarchy 4.6.0-rc2 and quattro as of `e785eec3a` (tag `v4.6.0-rc2`, `c3bc97e5a`)
 - quattro as of `cb80d8026`
 - Newer quattro builds, when the bundled patch (`variants/quattro.patch`) applies cleanly to the installed files. The installer applies it to a scratch copy first with `patch --dry-run --fuzz=0` (offsets are fine, fuzz is not). If anything fails to apply, nothing is changed.
 

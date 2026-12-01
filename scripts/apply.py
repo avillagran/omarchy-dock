@@ -216,7 +216,7 @@ def apply(bundle, target=TARGET, state=STATE, uninstall=False, check=False, owne
                     matches.append(variant)
             if len(matches) > 1 or (receipt and not matches):
                 raise ValueError('The installed dock does not match a supported source revision. '
-                                 'Nothing was changed. Supported: Omarchy 4.5.0, 4.6.0-rc1 and quattro.')
+                                 'Nothing was changed. Supported: Omarchy 4.5.0, 4.6.0-rc1, 4.6.0-rc2 and quattro.')
             # Leftovers of an older overlay that no package owns are backed up and replaced.
             strays = set()
             if not receipt:

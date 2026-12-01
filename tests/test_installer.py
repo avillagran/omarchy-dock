@@ -151,7 +151,7 @@ class RealVariantTests(unittest.TestCase):
 
     def future_quattro(self):
         """A later quattro build: a harmless line added above the patched hunks."""
-        self.stock('quattro-cb80d80')
+        self.stock('4.6.0-rc2')
         dock = (self.target / 'Dock.qml').read_text()
         (self.target / 'Dock.qml').write_text('// A newer build.\n// More newer build.\n' + dock)
 
@@ -173,7 +173,7 @@ class RealVariantTests(unittest.TestCase):
                 self.assertEqual(self.snapshot(), before)
 
     def test_variants_are_distinct_and_cover_the_documented_builds(self):
-        self.assertTrue({'4.5.0', '4.6.0-rc1', 'quattro-cb80d80'} <= set(VARIANTS))
+        self.assertTrue({'4.5.0', '4.6.0-rc1', '4.6.0-rc2', 'quattro-cb80d80'} <= set(VARIANTS))
         originals = [json.dumps(spec['original'], sort_keys=True) for spec in VARIANTS.values()]
         self.assertEqual(len(set(originals)), len(originals))
 
@@ -189,7 +189,7 @@ class RealVariantTests(unittest.TestCase):
         self.assertIn('// A newer build.', dock)
         self.assertIn('pendingPreviewScale', dock)
         for name in ('WindowIndicator.qml', 'WindowPeek.qml'):
-            self.assertEqual((self.target / name).read_bytes(), (REPO / 'variants/quattro-cb80d80' / name).read_bytes())
+            self.assertEqual((self.target / name).read_bytes(), (REPO / 'variants/4.6.0-rc2' / name).read_bytes())
         receipt = self.receipt()
         self.assertEqual(receipt['variant'], 'patch')
         for name in overlay.FILES:
