@@ -8,6 +8,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Check shell syntax
-        run: bash -n install.sh scripts/install-local.sh
+        run: bash -n install.sh scripts/install-local.sh scripts/vitro-install.sh
       - name: Test isolated file transactions
         run: python3 -m unittest discover -s tests -v

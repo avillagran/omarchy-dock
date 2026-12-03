@@ -2,19 +2,42 @@
 set -euo pipefail
 bundle=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 command -v python3 >/dev/null
-command -v omarchy-restart-shell >/dev/null
-case "${1:-}" in
-  '') action=() ;;
-  --uninstall | --check) action=("$1") ;;
-  *) echo 'Usage: install-local.sh [--uninstall|--check]' >&2; exit 1 ;;
-esac
-(( $# <= 1 )) || exit 1
+
+action=()
+do_dock=1
+do_vitro=1
+while (( $# > 0 )); do
+  case "$1" in
+    --uninstall | --check)
+      if (( ${#action[@]} > 0 )) && [[ "${action[0]}" != "$1" ]]; then
+        echo 'Cannot combine --check and --uninstall.' >&2
+        exit 1
+      fi
+      action=("$1")
+      ;;
+    --dock-only) do_vitro=0 ;;
+    --vitro-only) do_dock=0 ;;
+    *) echo 'Usage: install-local.sh [--check|--uninstall] [--dock-only|--vitro-only]' >&2; exit 1 ;;
+  esac
+  shift
+done
+(( do_dock || do_vitro )) || { echo 'Cannot combine --dock-only and --vitro-only.' >&2; exit 1; }
+
 if (( EUID == 0 )); then
-  echo 'Run as your desktop user; sudo is used only for the file transaction.' >&2
+  echo 'Run as your desktop user; sudo is used only for the dock file transaction.' >&2
   exit 1
 fi
-sudo python3 "$bundle/scripts/apply.py" --bundle "$bundle" "${action[@]}"
-if [[ ${1:-} != --check ]]; then
+
+if (( do_dock )); then
+  command -v omarchy-restart-shell >/dev/null
+  sudo python3 "$bundle/scripts/apply.py" --bundle "$bundle" "${action[@]}"
+fi
+
+if (( do_vitro )) && [[ -d "$bundle/vitro" ]]; then
+  bash "$bundle/scripts/vitro-install.sh" --bundle "$bundle" "${action[@]}"
+fi
+
+if (( do_dock )) && [[ "${action[0]:-}" != --check ]]; then
   # A busy shell can take longer to exit than the restart waits for, and the
   # fresh one then refuses to start beside it, leaving no shell at all.
   # Retry until a shell is running again.

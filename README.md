@@ -1,52 +1,94 @@
-# Omarchy Dock previews
+# Omarchy Dock & Vitro
 
-Live window previews and small slanted window indicators for Omarchy's floating-workspace dock.
+Live window previews and slanted window indicators for Omarchy's dock, bundled with **Vitro** — a native Hyprland plugin adding a 3D window switcher, workspace overview, desktop widgets, Show Desktop, magnetic window snap, and grab/drag effects.
 
 ![Live previews and the size control](https://github.com/avillagran/omarchy-dock/releases/download/v0.1.0/after.png)
 
-[Watch the demo](https://github.com/avillagran/omarchy-dock/releases/download/v0.1.0/dock-demo.mp4) · [Upstream PR](https://github.com/omacom/omarchy/pull/18712)
+[Watch the dock demo](https://github.com/avillagran/omarchy-dock/releases/download/v0.1.0/dock-demo.mp4) · [Upstream dock PR](https://github.com/omacom/omarchy/pull/18712)
 
-- One indicator segment per window, up to six; minimized windows are dimmed.
-- Hover an app to browse its live windows. The selected preview highlights its indicator.
-- Click a preview to focus its window; middle-click to close it.
-- Stay over the previews for five seconds to reveal the size slider: beside a horizontal dock or below a vertical dock. Resize from 45% to 175%, limited by the screen, and keep the setting between sessions.
-- Motion follows Omarchy's animation setting.
-
-## Install
+## Install (one-liner)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/avillagran/omarchy-dock/v0.2.2/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/avillagran/omarchy-dock/v0.3.0/install.sh | bash
 ```
 
-Run from a terminal in your Omarchy desktop session. The installer downloads a pinned source archive, verifies its SHA-256, and asks for sudo only to apply the file transaction. The shell restarts afterward.
+Run from a terminal in your Omarchy desktop session. The installer downloads a pinned source archive, verifies its SHA-256, applies the reversible dock overlay (asking for `sudo` only for that transaction), builds and loads Vitro against your installed Hyprland headers, and restarts the Omarchy shell.
 
-This is a source overlay for the built-in dock, not a marketplace plugin. It replaces five files (and removes an unowned leftover `Halo.qml`) under `/usr/share/omarchy/shell/plugins/dock` and keeps their previous contents under `/var/lib/omarchy-dock-overlay`. It does not change your pins or dock position. Omarchy package upgrades may replace the overlay. Reinstall only when the installer recognizes the package revision; it stops on unrecognized or locally edited dock files.
+### Options
 
-Supported builds:
+Pass flags after `bash -s --`:
+
+```bash
+# Dry-run compatibility and build dependency check (changes nothing)
+curl -fsSL https://raw.githubusercontent.com/avillagran/omarchy-dock/v0.3.0/install.sh | bash -s -- --check
+
+# Install only the dock overlay or only Vitro
+curl -fsSL https://raw.githubusercontent.com/avillagran/omarchy-dock/v0.3.0/install.sh | bash -s -- --dock-only
+curl -fsSL https://raw.githubusercontent.com/avillagran/omarchy-dock/v0.3.0/install.sh | bash -s -- --vitro-only
+
+# Uninstall everything cleanly
+curl -fsSL https://raw.githubusercontent.com/avillagran/omarchy-dock/v0.3.0/install.sh | bash -s -- --uninstall
+```
+
+You can also combine `--uninstall` or `--check` with `--dock-only` or `--vitro-only`.
+
+## What's included
+
+### Omarchy Dock previews
+
+- One indicator segment per window, up to six; minimized windows are dimmed.
+- Hover an app to browse its live windows; the selected preview highlights its indicator.
+- Click a preview to focus its window; middle-click to close it.
+- Stay over the previews for five seconds to reveal the size slider (45%–175%, limited by the screen, persisted between sessions).
+- Motion follows Omarchy's animation setting.
+
+### Vitro (Hyprland plugin)
+
+- **3D Window Switcher** (`Alt+Tab` / `Alt+Shift+Tab`, or 3-finger swipe down): live 3D previews in four styles (`Noria`, `Reel`, `Cradle`, `Sounding`), close with `X`, plus hover-only Desktop/Pin capsule controls.
+- **3D Overview** (`Super+Alt+O`, or 3-finger swipe up): interactive workspace overview with hover-only Desktop/Pin controls (`D` / `P`).
+- **Desktop Widgets**: drop any window onto the desktop (`D` or hover badge) and lift it back anytime.
+- **Show Desktop** (`Super+Alt+D`, or 4-finger pinch / vertical swipe): `Thumbs` (3D live spines along screen edges) and `Edges` (perimeter peek).
+- **Window Drag Effects & Magnetic Snap**: 8 interactive grab/drag effects (`Glass`, `Cloth`, `Accordion`, `Echoes`, `Emulsion`, `Deck`, `Peel`, `Threads`) plus `Tilt` and `Off`.
+- **Live Settings Panel** (`Super+Alt+,`): tweak switcher style, look, labels, overview, drag effects (`Windows → Drag fx`), and gestures live.
+- **Glance & Reset**: `Super+Alt+Z` toggles a compact remembered floating size; `Super+Alt+R` resets all transforms.
+
+## Requirements & how it works
+
+### Dock overlay
+
+This is a reversible source overlay for the built-in dock under `/usr/share/omarchy/shell/plugins/dock` (backups and receipts live under `/var/lib/omarchy-dock-overlay`). It does not change your pins or dock position.
+
+Supported Omarchy builds:
 
 - Omarchy 4.5.0 (`ac2690cd7`)
-- Omarchy 4.6.0-rc1 (the packaged `4.6.0rc1` dock, tag `v4.6.0-rc1`, `745271ccd`)
-- Omarchy 4.6.0-rc2 and quattro as of `e785eec3a` (tag `v4.6.0-rc2`, `c3bc97e5a`)
+- Omarchy 4.6.0-rc1 (`745271ccd`)
+- Omarchy 4.6.0-rc2 and quattro as of `e785eec3a` (`c3bc97e5a`)
 - quattro as of `cb80d8026`
-- Newer quattro builds, when the bundled patch (`variants/quattro.patch`) applies cleanly to the installed files. The installer applies it to a scratch copy first with `patch --dry-run --fuzz=0` (offsets are fine, fuzz is not). If anything fails to apply, nothing is changed.
+- Newer quattro / 4.6.0-rc3+ builds where `variants/quattro.patch` applies cleanly with `patch --dry-run --fuzz=0` (requires `patch` from `base-devel`).
 
-Compatibility is checked against the actual file hashes, not just the package version or CPU architecture. x86_64 and aarch64 use the same QML sources. `--check` tells you which path would be used (an exact build or the patch) or why the installer refuses. The patch path needs the `patch` tool (part of `base-devel`).
+Compatibility is checked against actual file hashes (x86_64 and aarch64 share the same QML sources). Unrecognized or locally edited dock files are left untouched. Stale receipts left behind by an Omarchy package upgrade are automatically archived under `/var/lib/omarchy-dock-overlay/archive-<timestamp>/` before reinstalling or uninstalling.
 
-Leftovers of an older hand-copied overlay (`WindowIndicator.qml`, `WindowPeek.qml` and the unused `Halo.qml`) are common after a package upgrade. When the three package files are recognized and no package owns the leftovers (`pacman -Qo`), the installer backs them up into the receipt directory first; `Halo.qml` is then removed, and the other two are replaced. Uninstall puts them back as they were. Leftovers that a package owns stop the install.
+### Vitro plugin
 
-If a package upgrade already replaced the overlay with stock files, the old receipt is stale: `--check` says so, install archives the receipt and its backups into `archive-<timestamp>/` under `/var/lib/omarchy-dock-overlay` (moved, never deleted) before a fresh install, and `--uninstall` archives them and reports the dock is already stock without restoring old backups. Files that match neither the receipt nor a known stock set are treated as local edits and refused.
+Vitro is compiled locally against your installed Hyprland headers so its ABI always matches your system:
 
-The standard clone API does not expose the dock's app library and configuration access on these revisions, so this preview release uses an explicit, reversible overlay rather than a partially functioning third-party clone.
+- Build dependencies: `base-devel`, `cmake`, `pkgconf`, and the Hyprland/Wayland development headers shipped with Omarchy (`sudo pacman -S --needed base-devel cmake pkgconf`).
+- Installed files (all user-local, no `sudo` required):
+  - `~/.local/lib/vitro/vitro.so`
+  - `~/.local/bin/vitro-load`
+  - `~/.config/hypr/vitro-autoload.lua` (loads Vitro asynchronously on `hyprland.start`)
+  - `~/.config/hypr/vitro.lua` (default config and keybindings; preserved on `--uninstall` if you customize it)
+  - A managed `BEGIN VITRO` / `END VITRO` block in `~/.config/hypr/bindings.lua`
+- If your `hyprland` package was upgraded since you logged in, Vitro builds against the newer headers and will autoload automatically on your next login or reboot.
 
 ## Uninstall
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/avillagran/omarchy-dock/v0.2.2/install.sh | bash -s -- --uninstall
+curl -fsSL https://raw.githubusercontent.com/avillagran/omarchy-dock/v0.3.0/install.sh | bash -s -- --uninstall
 ```
 
-This restores the exact files present before the first managed installation. If an Omarchy update or local edit has changed any managed file, uninstall stops rather than overwriting it. Backups remain available for inspection.
-
-If you already installed an experimental copy of these exact sources by hand, that copy becomes the rollback baseline. To return to the stock dock after that, reinstall the Omarchy package instead.
+- **Dock**: restores the exact files present before the first managed installation (refusing to overwrite if a package update or local edit changed them).
+- **Vitro**: unloads `vitro.so`, removes `~/.local/lib/vitro/vitro.so`, `~/.local/bin/vitro-load`, and `~/.config/hypr/vitro-autoload.lua`, strips the managed block from `~/.config/hypr/bindings.lua`, and removes `~/.config/hypr/vitro.lua` only if it is still the unmodified installer default.
 
 ## Inspect or install locally
 
@@ -58,14 +100,16 @@ cd omarchy-dock
 ./scripts/install-local.sh --uninstall
 ```
 
-The source variants are in `variants/`; their original and installed file hashes are in `variants.json`, and `variants/quattro.patch` is the fallback for newer quattro builds. The receipt records the before and after hashes, so uninstall restores the exact previous files and refuses if any of them changed since. `scripts/apply.py` validates the complete transaction before changing the dock. It rejects symlinks and preserves package updates, supports upgrades without replacing the original backup, and rolls back if a write fails.
-
-## Development
+## Development & tests
 
 ```bash
+bash -n install.sh scripts/install-local.sh scripts/vitro-install.sh
 python3 -m unittest discover -s tests -v
 ```
 
-`tests/fixtures/` holds the stock dock files of each supported build, used as realistic originals. Tests use small retained fixture directories under `~/.cache/omarchy-dock-tests` (or `$TMPDIR`) and never recursively remove trees. No live desktop is changed by these tests.
+`tests/fixtures/` holds the stock dock files of each supported build. Tests run in isolated temporary directories and do not modify your desktop.
 
-The code is based on [Omarchy](https://github.com/omacom/omarchy), under its MIT license. The upstream contribution contains the dock changes only; this repository adds distribution and rollback tooling.
+## License
+
+- Dock overlay and installer tooling: based on [Omarchy](https://github.com/omacom/omarchy) under the MIT license ([LICENSE](LICENSE)).
+- Vitro plugin (`vitro/`): MIT license ([vitro/LICENSE](vitro/LICENSE)).

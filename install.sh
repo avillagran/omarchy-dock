@@ -3,15 +3,28 @@
 set -euo pipefail
 revision=0003f5c2739691db683a176ce604b81cb70317c0
 checksum=1d9493b23537063f7f722b734aa5bb1a7d7a1ee65028eb5bc4b5cb6a3ad48978
-case "${1:-}" in
-  '' | --check | --uninstall) ;;
-  *) echo 'Usage: install.sh [--check|--uninstall]' >&2; exit 1 ;;
-esac
-(( $# <= 1 )) || exit 1
-for dependency in curl tar sha256sum python3 sudo; do
+do_dock=1
+do_vitro=1
+action=""
+for arg in "$@"; do
+  case "$arg" in
+    --check | --uninstall)
+      [[ -z "$action" || "$action" == "$arg" ]] || { echo 'Cannot combine --check and --uninstall.' >&2; exit 1; }
+      action="$arg"
+      ;;
+    --dock-only) do_vitro=0 ;;
+    --vitro-only) do_dock=0 ;;
+    *) echo 'Usage: install.sh [--check|--uninstall] [--dock-only|--vitro-only]' >&2; exit 1 ;;
+  esac
+done
+(( do_dock || do_vitro )) || { echo 'Cannot combine --dock-only and --vitro-only.' >&2; exit 1; }
+for dependency in curl tar sha256sum python3; do
   command -v "$dependency" >/dev/null || { echo "Missing dependency: $dependency" >&2; exit 1; }
 done
-command -v omarchy-restart-shell >/dev/null || { echo 'Run inside an Omarchy desktop session.' >&2; exit 1; }
+if (( do_dock )); then
+  command -v sudo >/dev/null || { echo 'Missing dependency: sudo' >&2; exit 1; }
+  command -v omarchy-restart-shell >/dev/null || { echo 'Run inside an Omarchy desktop session.' >&2; exit 1; }
+fi
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/omarchy-dock
 mkdir -p "$cache"
 work=$(mktemp -d "$cache/install.XXXXXXXX")
