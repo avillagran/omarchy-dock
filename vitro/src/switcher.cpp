@@ -426,16 +426,21 @@ void CManager::swFinish() {
 // Session
 
 void CManager::swShow() {
-    sw.shown  = true;
-    sw.visual = true;
-    sw.dim.v  = 0;
+    sw.shown   = true;
+    sw.visual  = true;
+    sw.dim.v   = 0;
+    sw.blurOff = true;
     if (sw.style) {
         carShow();
+        m_blurDirty = true;
+        syncBlur();
         return;
     }
     sw.dim.set(1.0, DIM_MS * slowmo(), !animationsOn());
     swBuildWings();
     swEnter();
+    m_blurDirty = true;
+    syncBlur();
     swDamage();
 }
 

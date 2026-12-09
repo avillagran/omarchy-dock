@@ -95,7 +95,7 @@ SP<Render::ITexture> CManager::uiLegend(const std::vector<std::pair<std::string,
         key += k + "|" + v + "/";
     if (const auto it = m_ui.find(key); it != m_ui.end())
         return it->second;
-    if (m_ui.size() > 40)
+    if (m_ui.size() > 256)
         m_ui.clear();
 
     const double px = 13.5 * s, pad = 18 * s, gap = 22 * s, inner = 7 * s;
@@ -140,7 +140,7 @@ SP<Render::ITexture> CManager::uiSheet(double s) {
     const std::string key = std::to_string((int)s) + "S";
     if (const auto it = m_ui.find(key); it != m_ui.end())
         return it->second;
-    if (m_ui.size() > 40)
+    if (m_ui.size() > 256)
         m_ui.clear();
 
     const double px = 13.5 * s, hpx = 12 * s, pad = 26 * s, rowH = px * 1.75, colGap = 28 * s;
@@ -342,7 +342,7 @@ SP<Render::ITexture> CManager::uiBadge(int origin, int ws, double s, bool big) {
     const std::string key = std::to_string((int)s) + "B" + std::to_string(origin) + "/" + std::to_string(ws) + (big ? "b" : "s");
     if (const auto it = m_ui.find(key); it != m_ui.end())
         return it->second;
-    if (m_ui.size() > 40)
+    if (m_ui.size() > 256)
         m_ui.clear();
     const double h     = (big ? 26 : 20) * s;
     auto*        probe = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
@@ -364,7 +364,7 @@ SP<Render::ITexture> CManager::uiClose(bool hover, double s) {
     const std::string key = std::to_string((int)s) + "X" + (hover ? "h" : "n");
     if (const auto it = m_ui.find(key); it != m_ui.end())
         return it->second;
-    if (m_ui.size() > 40)
+    if (m_ui.size() > 256)
         m_ui.clear();
     const int d    = (int)std::ceil(22 * s);
     auto*     surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, d, d);
@@ -588,7 +588,7 @@ SP<Render::ITexture> CManager::uiCaption(const std::string& text, double s) {
     const std::string key = std::to_string((int)s) + "C" + text;
     if (const auto it = m_ui.find(key); it != m_ui.end())
         return it->second;
-    if (m_ui.size() > 40)
+    if (m_ui.size() > 256)
         m_ui.clear();
 
     const double px = 13.5 * s, pad = 16 * s;
@@ -781,7 +781,7 @@ SP<Render::ITexture> CManager::uiChevron(bool left, int ws, double s, const SHlS
     const std::string key = std::to_string((int)s) + "V" + (left ? "l" : "r") + std::to_string(ws) + std::to_string((int)(hl.r * 255)) + "," + std::to_string((int)(hl.g * 255)) + "," + std::to_string((int)(hl.b * 255));
     if (const auto it = m_ui.find(key); it != m_ui.end())
         return it->second;
-    if (m_ui.size() > 40)
+    if (m_ui.size() > 256)
         m_ui.clear();
     const int w = (int)std::ceil(58 * s), h = (int)std::ceil(44 * s);
     auto*     surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);

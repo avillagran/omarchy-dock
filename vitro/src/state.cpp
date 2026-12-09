@@ -402,7 +402,7 @@ void CManager::forget(void* key) {
 
     const auto w = it->second->window.lock();
     it->second->dead = true;
-    if (w) {
+    if (w && w->mapped()) {
         applyDragAlpha(*it->second, w, true);
         syncInputBlock(*it->second);
         damage(w);
@@ -410,10 +410,12 @@ void CManager::forget(void* key) {
     }
     if (m_boxPeek == it->second->key)
         m_boxPeek = nullptr;
+    if (!w || !w->mapped())
+        forgetSnap(key);
     if (it->second->boxed && Animation::mgr())
         Animation::mgr()->requestTick(); // the row closes the gap
     m_states.erase(it);
-    if (w)
+    if (w && w->mapped())
         damage(w);
 }
 

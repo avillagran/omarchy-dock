@@ -213,9 +213,9 @@ namespace {
         m.on = false;
     }
 
-    // The next size of a small ladder (pixels) that holds `v`, capped at `cap` (the monitor) unless `v` itself is larger.
+    // The next size of a compact ladder (pixels) that holds `v`, capped at `cap` (the monitor) unless `v` itself is larger.
     double stepUp(double v, double cap) {
-        static constexpr double STEPS[] = {128, 192, 256, 320, 384, 512, 640, 768, 1024, 1280, 1536, 2048, 2560, 3072, 4096};
+        static constexpr double STEPS[] = {256, 384, 512, 640, 768, 1024, 1280, 1536, 2048, 2560, 3072, 4096};
         const double            hi      = std::max(cap, v);
         for (const double st : STEPS)
             if (st >= v)
@@ -386,6 +386,7 @@ SWindowTransformBuffer CVitroBase::transform(CRenderContext& ctx, const SWindowT
             rd2.damage = CRegion{0.0, 0.0, 1.0, 1.0};
             rd2.fbSize = Vector2D{1, 1};
             g_pHyprRenderer->setProjectionType(ctx, RPT_EXPORT);
+            GL::g_pHyprOpenGL->scissor(ctx, CBox{});
             g_pHyprRenderer->draw(ctx, CClearPassElement::SClearData{CHyprColor(0, 0, 0, 0)});
         }
         rd2.damage = od;
@@ -429,8 +430,14 @@ SWindowTransformBuffer CVitroBase::transform(CRenderContext& ctx, const SWindowT
     SP<IFramebuffer> OUT;
     {
         const prof::SStageScope bufScope(prof::ST_BUF);
-        if (!prof::baseline())
-            OUT = g_manager->takeOutFb((int)OUTPUTCANVAS.w, (int)OUTPUTCANVAS.h);
+        if (!prof::baseline()) {
+            int gotW = (int)OUTPUTCANVAS.w, gotH = (int)OUTPUTCANVAS.h;
+            OUT = g_manager->takeOutFb(gotW, gotH, &gotW, &gotH);
+            if (OUT) {
+                OUTPUTCANVAS.w = gotW;
+                OUTPUTCANVAS.h = gotH;
+            }
+        }
         if (!OUT) // ours failed to allocate: the monitor's pool as before
             OUT = mon->resources()->getUnusedWorkBuffer(OUTPUTCANVAS.size());
     }
@@ -543,6 +550,7 @@ SWindowTransformBuffer CVitroBase::transform(CRenderContext& ctx, const SWindowT
         rd.fbSize  = OUTPUTCANVAS.size();
         g_pHyprRenderer->setProjectionType(ctx, RPT_EXPORT);
 
+        GL::g_pHyprOpenGL->scissor(ctx, CBox{});
         g_pHyprRenderer->draw(ctx, CClearPassElement::SClearData{CHyprColor(0, 0, 0, 0)});
 
         // `x, y, w, h` are monitor-local logical pixels, like the quad; a solid colour or a texture, as a mesh.
@@ -699,6 +707,7 @@ void CManager::captureSnap(CRenderContext& ctx, SState& s, const SP<ITexture>& t
         rd.damage  = CRegion{0.0, 0.0, (double)pw, (double)ph};
         rd.fbSize  = Vector2D{(double)pw, (double)ph};
         g_pHyprRenderer->setProjectionType(ctx, RPT_EXPORT);
+        GL::g_pHyprOpenGL->scissor(ctx, CBox{});
         g_pHyprRenderer->draw(ctx, CClearPassElement::SClearData{CHyprColor(0, 0, 0, 0)});
 
         std::vector<SMeshRenderVertex> v;
@@ -763,7 +772,7 @@ void CManager::drawSnaps(CRenderContext& ctx) {
         if (!s || !s->snapOK || !s->snap || s->dead)
             continue;
         const auto w = s->window.lock();
-        if (!w || !wantsSnap(*s, w, mon) || w->m_workspace->m_forceRendering)
+        if (!w || !w->mapped() || w->isHidden() || !wantsSnap(*s, w, mon) || w->m_workspace->m_forceRendering || w->m_workspace->visible())
             continue;
         CBox b = w->getFullWindowBoundingBox();
         if (std::abs(s->snapBox.x - b.w) > 1.0 || std::abs(s->snapBox.y - b.h) > 1.0)

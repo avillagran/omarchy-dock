@@ -516,9 +516,13 @@ static PLUGIN_DESCRIPTION_INFO initialize(HANDLE handle) {
     });
     g_destroy    = Event::bus()->m_events.window.destroy.listen([](PHLWINDOWREF r) {
         if (g_manager) {
+            g_manager->forget(r.get());
             g_manager->forgetRecency(r.get());
             g_manager->forgetSnap(r.get());
             g_manager->forgetSnapSaved(r.get());
+            g_manager->cancelFloatFade();
+            if (g_manager->ovActive())
+                g_manager->ovRefresh();
         }
         pruneStale();
     });
@@ -595,6 +599,12 @@ static PLUGIN_DESCRIPTION_INFO initialize(HANDLE handle) {
             g_manager->snapCancel();
             g_manager->deskClose(nullptr, true);
             g_manager->lowerAllRaised(true); // a momentarily lifted widget must not ride on top of a workspace slide
+            if (g_manager->ov.active && (g_manager->ov.open || g_manager->ov.gesture))
+                g_manager->ovEnd();
+            if (g_pInputManager) {
+                const auto pos = g_pInputManager->getMouseCoordsInternal();
+                g_manager->widgetCover({pos.x, pos.y});
+            }
         }
         if (g_manager && g_manager->sw.active && g_manager->sw.sticky)
             g_manager->swCancel(); // a sticky session belongs to the workspace it was opened on

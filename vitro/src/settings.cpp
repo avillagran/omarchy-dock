@@ -736,9 +736,10 @@ void CManager::refreshOptCache() {
     m_opt.close        = optBool("show_close");
     m_opt.ovTitles     = optBool("overview_titles");
     m_opt.ovWorkspaces = optBool("overview_workspaces");
-    m_opt.swWorkspaces = optBool("switcher_workspaces");
-    m_panelOpen        = optBool("panel_open");
-    m_opt.dragEffect   = effDragEffect();
+    m_opt.swWorkspaces   = optBool("switcher_workspaces");
+    m_opt.floatFocusAnim = optBool("float_focus_anim");
+    m_panelOpen          = optBool("panel_open");
+    m_opt.dragEffect     = effDragEffect();
 }
 
 // Makes the effective values show: the open session changes style, darkness, thumbnails and highlight at once (each with its

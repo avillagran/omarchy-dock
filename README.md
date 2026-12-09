@@ -63,6 +63,7 @@ Supported Omarchy builds:
 - Omarchy 4.5.0 (`ac2690cd7`)
 - Omarchy 4.6.0-rc1 (`745271ccd`)
 - Omarchy 4.6.0-rc2 and quattro as of `e785eec3a` (`c3bc97e5a`)
+- Omarchy 4.6.0 (`omarchy 4.6.0-1`)
 - quattro as of `cb80d8026`
 - Newer quattro / 4.6.0-rc3+ builds where `variants/quattro.patch` applies cleanly with `patch --dry-run --fuzz=0` (requires `patch` from `base-devel`).
 

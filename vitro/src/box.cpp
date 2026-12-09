@@ -39,10 +39,6 @@ using namespace vitro;
 // docs/design/box-styles.md has the numbers.
 
 namespace {
-    double cfgF(const SP<Config::Values::CFloatValue>& v, double fallback) {
-        return v ? v->value() : fallback;
-    }
-
     CBox positionOf(const PHLWINDOW& w) {
         if (const auto t = w->layoutTarget())
             return t->position();

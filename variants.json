@@ -50,6 +50,23 @@
       "WindowPeek.qml": "152edbcebaecadead497b243be76029eb6496e06aa8946c157bc80b4c25986c4"
     }
   },
+  "4.6.0": {
+    "sourceCommit": "omarchy-4.6.0-1",
+    "original": {
+      "Dock.qml": "1c0bfbcec9470b32ddea52deeba1eab9b07695b6b031b0f6e096fc8b43849d98",
+      "DockWindow.qml": "f30e2b02367bb293952ef0301bb8d260818b77aff20d72026b8d5ccf75dfebb1",
+      "DockModel.js": "f43ca688daef5b49f2fe3dd8eb07b2905660ed4c22b52a96f1feb83492c3cd8c",
+      "WindowIndicator.qml": null,
+      "WindowPeek.qml": null
+    },
+    "payload": {
+      "Dock.qml": "5cf32eeb830b16d13037b4ab4e4d414f6fe80f0421015b93205777bf6dfa9daa",
+      "DockWindow.qml": "a6b407bab30070d3e47f8c9b14207298dacb9197537bdab9f16189eeb52734c4",
+      "DockModel.js": "bfa961f6ee384760254bea33e62618a7aa64a9e0a5b4f49667d1deed2876beef",
+      "WindowIndicator.qml": "9006521c4581882b74f73334bd7611c900effaad93ba64203d316aeb300400f4",
+      "WindowPeek.qml": "876983f2692614c7a3ce6a40e53b6202771578da1e859b0892653229a7be0db8"
+    }
+  },
   "quattro-cb80d80": {
     "sourceCommit": "cb80d8026fd03a6f997530769d48621bc3c0981b",
     "original": {

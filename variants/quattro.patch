@@ -1,8 +1,6 @@
-diff --git a/Dock.qml b/Dock.qml
-index 7f3ae7062..46530e1be 100644
 --- a/Dock.qml
 +++ b/Dock.qml
-@@ -43,6 +43,20 @@ Item {
+@@ -51,6 +51,20 @@
    onDockConfigChanged: {
      if (!pendingPins && !DockModel.orderKeepsPins(order, DockModel.pinnedIds(dockConfig, defaultDockConfig))) order = []
      pendingPins = null
@@ -23,11 +21,9 @@ index 7f3ae7062..46530e1be 100644
    }
  
    // Entries that can claim a terminal app's window: those run in a terminal,
-diff --git a/DockModel.js b/DockModel.js
-index 9406de650..707df288b 100644
 --- a/DockModel.js
 +++ b/DockModel.js
-@@ -262,6 +262,127 @@ function pickWindow(windows, workspaceId) {
+@@ -262,6 +262,127 @@
    return order[0]
  }
  
@@ -155,7 +151,7 @@ index 9406de650..707df288b 100644
  
  // The window a click on the app brings forward, or -1 to launch it instead.
  // The mode is the app's X-Omarchy-Dock-Click: "new" launches, since each
-@@ -302,6 +423,11 @@ if (typeof module !== "undefined") {
+@@ -302,6 +423,11 @@
      dropIndex: dropIndex,
      pinsInOrder: pinsInOrder,
      pickWindow: pickWindow,
@@ -167,11 +163,9 @@ index 9406de650..707df288b 100644
      pickClickWindow: pickClickWindow
    }
  }
-diff --git a/DockWindow.qml b/DockWindow.qml
-index 581e65946..f1c2d87a0 100644
 --- a/DockWindow.qml
 +++ b/DockWindow.qml
-@@ -259,18 +259,22 @@ PanelWindow {
+@@ -236,18 +236,22 @@
    onShownChanged: {
      if (shown) return
      closeMenu()
@@ -194,7 +188,7 @@ index 581e65946..f1c2d87a0 100644
      window.menuItem = null
      window.openSubmenu = ""
      window.settingsMenu = true
-@@ -314,6 +318,60 @@ PanelWindow {
+@@ -290,6 +294,67 @@
      if (window.autohide) hideTimer.restart()
    }
  
@@ -208,7 +202,13 @@ index 581e65946..f1c2d87a0 100644
 +    window.peekWanted = key
 +    window.peekWantedSlot = slot
 +    peekCloseTimer.stop()
-+    peekOpenTimer.interval = peek.open ? 60 : 350
++    // Pre-warm ScreencopyView captures immediately while the short hover delay ticks
++    // so frames are already rendered the instant the preview strip rises.
++    if (!peek.open && window.contentShown && !window.menuOpen && !window.dragging && slot) {
++      var center = slot.mapToItem(window.contentItem, slot.width / 2, slot.height / 2)
++      peek.prepare(key, window.vertical ? center.y : center.x)
++    }
++    peekOpenTimer.interval = peek.open ? 35 : 90
 +    peekOpenTimer.restart()
 +  }
 +
@@ -217,7 +217,8 @@ index 581e65946..f1c2d87a0 100644
 +    window.peekWanted = ""
 +    window.peekWantedSlot = null
 +    peekOpenTimer.stop()
-+    peekCloseTimer.restart()
++    if (!peek.open) peek.hide()
++    else peekCloseTimer.restart()
 +  }
 +
 +  function closePeek() {
@@ -255,26 +256,22 @@ index 581e65946..f1c2d87a0 100644
    // Places the menu inward of the dock, centered on a slot.
    function popupX(slot, popup) {
      if (!slot) return 0
-@@ -368,14 +426,16 @@ PanelWindow {
+@@ -344,8 +409,12 @@
      right: window.position !== "left"
    }
  
 -  implicitWidth: window.vertical ? window.gap + window.slotSize + window.popupRoom + window.submenuRoom : 0
 -  implicitHeight: window.vertical ? 0 : window.gap + window.slotSize + window.popupRoom
-+  // The hand of window previews needs more room than the menus do.
-+  implicitWidth: window.vertical ? window.gap + window.slotSize + Math.max(window.popupRoom + window.submenuRoom, peek.reach) : 0
-+  implicitHeight: window.vertical ? 0 : window.gap + window.slotSize + Math.max(window.popupRoom, peek.reach)
++  // Keep the blurred omarchy-dock layer compact when menus are closed so Hyprland
++  // never blurs empty transparent screen area behind the dock; WindowPeek lives in
++  // its own unblurred on-demand layer window.
++  readonly property int idleReach: window.autohide ? edgeTrigger.margin : Math.ceil(window.iconSize * 0.25)
++  implicitWidth: window.vertical ? window.gap + window.slotSize + (window.menuOpen ? window.popupRoom + window.submenuRoom : window.idleReach) : 0
++  implicitHeight: window.vertical ? 0 : window.gap + window.slotSize + (window.menuOpen ? window.popupRoom : window.idleReach)
  
    mask: Region {
      item: window.contentShown ? body : null
- 
-     Region { item: window.shown && window.autohide ? edgeTrigger : null }
-     Region { item: menu.visible ? menu : null }
-+    Region { item: peek.open ? peek.area : null }
-     Region { item: submenu.visible ? submenu : null }
-   }
- 
-@@ -386,7 +446,7 @@ PanelWindow {
+@@ -362,7 +431,7 @@
      // Long enough to cross a gap between the edge and the icons, no longer.
      interval: 150
      onTriggered: {
@@ -283,7 +280,7 @@ index 581e65946..f1c2d87a0 100644
      }
    }
  
-@@ -535,7 +595,8 @@ PanelWindow {
+@@ -465,7 +534,8 @@
      // one arriving with a switch of workspace, is where it belongs at once.
      // Switching happens all day, and a dock sliding off as the windows come
      // in says nothing about where either went.
@@ -293,31 +290,81 @@ index 581e65946..f1c2d87a0 100644
      property real tuck: 0
      // The workspace the dock has been placed on. It follows a switch only
      // once everything the switch changes has settled, so whatever comes of
-@@ -625,6 +686,23 @@ PanelWindow {
+@@ -517,7 +587,7 @@
+       id: tuckMotion
+       target: body
+       property: "tuck"
+-      duration: Style.duration(tuckMotion.to > 0 ? 156 : 180)
++      duration: Style.duration(tuckMotion.to > 0 ? 125 : 110)
+       easing.type: Easing.OutCubic
+     }
+ 
+@@ -555,6 +625,55 @@
      }
    }
  
-+  WindowPeek {
-+    id: peek
-+    anchors.fill: parent
-+    dock: window.dock
-+    position: window.position
-+    workspaceId: window.workspaceId
-+    slotSize: window.slotSize
-+    screenWidth: window.screen ? window.screen.width : window.width
-+    screenHeight: window.screen ? window.screen.height : window.height
-+    // The dock's inward edge, which the hand rises from.
-+    edge: window.position === "top" ? body.y + body.height
-+      : window.position === "left" ? body.x + body.width
-+      : window.position === "right" ? body.x
-+      : body.y
-+    onDismissed: window.closePeek()
++  // Separate unblurred layer window mapped while the pointer is on the dock or
++  // previews are open/animating, so Wayland surface setup and ScreencopyView
++  // captures are warm before the strip rises, and 0 px are mapped when idle.
++  // Uses Omarchy's built-in "omarchy-dock-preview" namespace so Hyprland applies
++  // no_anim (no extra layer fade delay) while staying outside ^omarchy-dock$ blur.
++  PanelWindow {
++    id: peekWindow
++
++    screen: window.screen
++    visible: bodyHover.hovered || edgeHover.hovered || peek.open || peek.rise > 0 || peek.preparing
++    color: "transparent"
++    WlrLayershell.namespace: "omarchy-dock-preview"
++    WlrLayershell.layer: WlrLayer.Top
++    WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
++    exclusionMode: ExclusionMode.Normal
++    exclusiveZone: 0
++
++    anchors {
++      top: window.position !== "bottom"
++      bottom: window.position !== "top"
++      left: window.position !== "right"
++      right: window.position !== "left"
++    }
++
++    implicitWidth: window.vertical ? window.gap + window.slotSize + peek.reach : 0
++    implicitHeight: window.vertical ? 0 : window.gap + window.slotSize + peek.reach
++
++    mask: Region {
++      item: peek.open ? peek.area : null
++    }
++
++    WindowPeek {
++      id: peek
++      anchors.fill: parent
++      dock: window.dock
++      position: window.position
++      workspaceId: window.workspaceId
++      slotSize: window.slotSize
++      screenWidth: window.screen ? window.screen.width : peekWindow.width
++      screenHeight: window.screen ? window.screen.height : peekWindow.height
++      // The dock's inward edge in peekWindow coordinates, which the hand rises from.
++      edge: window.position === "top" ? window.gap + window.slotSize
++        : window.position === "left" ? window.gap + window.slotSize
++        : window.position === "right" ? peekWindow.width - window.gap - window.slotSize
++        : peekWindow.height - window.gap - window.slotSize
++      onDismissed: window.closePeek()
++    }
 +  }
 +
    component Slot: Item {
      id: slot
  
-@@ -772,6 +850,17 @@ PanelWindow {
+@@ -663,7 +782,7 @@
+       scale: appsSlot.hovered ? 1.15 : 1
+       transformOrigin: window.popOrigin
+ 
+-      Behavior on scale { NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }
++      Behavior on scale { NumberAnimation { duration: Style.duration(90); easing.type: Easing.OutCubic } }
+ 
+       Grid {
+         // Snapped to device pixels, so a scaled display can use its half steps.
+@@ -702,6 +821,17 @@
      property point pressPoint
      property bool dragged: false
      property real pulse: 1
@@ -335,7 +382,7 @@ index 581e65946..f1c2d87a0 100644
  
      // Slots between where the dragged app was and where it would land step
      // aside to make room; the dragged one follows the pointer.
-@@ -813,6 +902,7 @@ PanelWindow {
+@@ -743,6 +873,7 @@
        if (!window.dragging) {
          if (Math.abs(delta) < Style.space(6)) return
          window.closeMenu()
@@ -343,7 +390,7 @@ index 581e65946..f1c2d87a0 100644
          // The landing slot first: with the dragged slot set and no landing
          // slot yet, every slot before it would count as in between and step
          // aside for a moment.
-@@ -837,6 +927,8 @@ PanelWindow {
+@@ -767,6 +898,8 @@
      mouse.onCanceled: if (appSlot.lifted) window.endDrag()
  
      mouse.onClicked: function(event) {
@@ -352,10 +399,12 @@ index 581e65946..f1c2d87a0 100644
        // A drag ends in a release over the app, which is not a click on it.
        if (appSlot.dragged) {
          appSlot.dragged = false
-@@ -867,6 +959,22 @@ PanelWindow {
+@@ -796,7 +929,23 @@
+       scale: appSlot.lifted || appSlot.hovered ? 1.15 : 1
        transformOrigin: window.popOrigin
  
-       Behavior on scale { NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }
+-      Behavior on scale { NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }
++      Behavior on scale { NumberAnimation { duration: Style.duration(90); easing.type: Easing.OutCubic } }
 +
 +      // Follow the icon during drag, hover and launch feedback.
 +      WindowIndicator {
@@ -375,9 +424,6 @@ index 581e65946..f1c2d87a0 100644
      }
  
      // With animations off it holds still rather than spinning through
-diff --git a/WindowIndicator.qml b/WindowIndicator.qml
-new file mode 100644
-index 000000000..182d0e008
 --- /dev/null
 +++ b/WindowIndicator.qml
 @@ -0,0 +1,74 @@
@@ -455,12 +501,9 @@ index 000000000..182d0e008
 +    }
 +  }
 +}
-diff --git a/WindowPeek.qml b/WindowPeek.qml
-new file mode 100644
-index 000000000..d87fad680
 --- /dev/null
 +++ b/WindowPeek.qml
-@@ -0,0 +1,542 @@
+@@ -0,0 +1,568 @@
 +import QtQuick
 +import QtQuick.Effects
 +import QtQuick.Shapes
@@ -496,6 +539,8 @@ index 000000000..d87fad680
 +  property string key: ""
 +  property real anchor: 0
 +  property bool open: false
++  // True while pre-warming captures for a hovered dock icon before opening.
++  property bool preparing: false
 +  // The slice that is wide: the one the pointer last rested on.
 +  property int selected: 0
 +  readonly property bool hovered: areaHover.hovered || sizeSlider.dragging
@@ -534,9 +579,10 @@ index 000000000..d87fad680
 +  readonly property int blockHeight: expandedHeight + labelGap + labelHeight
 +  readonly property int sideWidth: Math.min(expandedWidth + 8 * (sliceWidth - sliceOverlap),
 +    Math.max(expandedWidth, screenWidth - slotSize - dockGap - margin * 2))
++  readonly property real surfaceScale: controlsShown || sizeSlider.dragging ? maximumScale : previewScale
 +  readonly property int reach: dockGap + (vertical
-+    ? Math.min(Style.space(584) * maximumScale, screenWidth - slotSize - dockGap - margin * 2)
-+    : Style.space(200) * maximumScale + labelGap + labelHeight) + margin + fringe
++    ? Math.min(Style.space(584) * surfaceScale, screenWidth - slotSize - dockGap - margin * 2)
++    : Style.space(200) * surfaceScale + labelGap + labelHeight) + margin + fringe
 +
 +  property bool controlsReady: false
 +  property real heldControlX: 0
@@ -598,22 +644,41 @@ index 000000000..d87fad680
 +    ? Math.max(margin, Math.min(height - margin - blockHeight - controlRoom, anchor - (blockHeight + controlRoom) / 2))
 +    : (before ? edge - dockGap - blockHeight : edge + dockGap)
 +
-+  function show(key, anchor) {
++  function prepare(key, anchor) {
 +    peek.key = key
 +    peek.anchor = anchor
 +    peek.syncCards()
-+    if (peek.addresses.length === 0) return
-+    // The window with the focus leads, or the first one.
++    if (peek.addresses.length === 0) {
++      peek.preparing = false
++      return
++    }
 +    var focused = -1
 +    for (var i = 0; i < peek.windows.length && focused < 0; i++) {
 +      if (peek.windows[i].toplevel.activated) focused = i
 +    }
 +    peek.selected = Math.max(0, focused)
++    peek.preparing = true
++  }
++
++  function show(key, anchor) {
++    if (peek.key !== key || peek.addresses.length === 0) {
++      peek.prepare(key, anchor)
++    } else {
++      peek.anchor = anchor
++      peek.syncCards()
++    }
++    if (peek.addresses.length === 0) return
++    peek.preparing = false
 +    peek.open = true
 +  }
 +
 +  function hide() {
++    peek.preparing = false
 +    peek.open = false
++    if (peek.rise === 0) {
++      peek.key = ""
++      peek.syncCards()
++    }
 +  }
 +
 +  // The slice under a point along the strip.
@@ -652,7 +717,7 @@ index 000000000..d87fad680
 +
 +  Behavior on rise {
 +    NumberAnimation {
-+      duration: Style.duration(peek.open ? 180 : 120)
++      duration: Style.duration(peek.open ? 110 : 90)
 +      easing.type: Easing.Bezier
 +      easing.bezierCurve: Style.easeOut
 +    }
@@ -660,7 +725,7 @@ index 000000000..d87fad680
 +
 +  // The previews stop once the strip has gone.
 +  onRiseChanged: {
-+    if (rise > 0 || open) return
++    if (rise > 0 || open || preparing) return
 +    peek.key = ""
 +    peek.syncCards()
 +  }
@@ -683,8 +748,10 @@ index 000000000..d87fad680
 +    y: peek.vertical ? from : (peek.before ? peek.edge - across : peek.edge)
 +    width: peek.vertical ? across : to - from
 +    height: peek.vertical ? to - from : across
-+    visible: peek.rise > 0
-+    opacity: peek.rise
++    visible: peek.rise > 0 || peek.preparing
++    // Keep non-zero opacity (0.001 -> 0 in 8-bit alpha, invisible) while
++    // preparing so Qt Quick does not cull ScreencopyView and MultiEffect FBOs.
++    opacity: peek.rise > 0 ? peek.rise : (peek.preparing ? 0.001 : 0)
 +
 +    transform: Scale {
 +      origin.x: peek.vertical ? (peek.before ? area.width : 0) : peek.anchor - area.x
@@ -801,8 +868,8 @@ index 000000000..d87fad680
 +      x: peek.stripX - area.x + (peek.layout.cards[peek.selected] ? peek.layout.cards[peek.selected].x : 0)
 +      y: peek.stripY - area.y + peek.expandedHeight + peek.labelGap
 +      width: peek.layout.expanded
-+      Behavior on x { enabled: !sizeSlider.dragging; NumberAnimation { duration: Style.duration(180); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut } }
-+      Behavior on width { enabled: !sizeSlider.dragging; NumberAnimation { duration: Style.duration(180); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut } }
++      Behavior on x { enabled: !sizeSlider.dragging; NumberAnimation { duration: Style.duration(140); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut } }
++      Behavior on width { enabled: !sizeSlider.dragging; NumberAnimation { duration: Style.duration(140); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut } }
 +      height: peek.labelHeight
 +      verticalAlignment: Text.AlignTop
 +      horizontalAlignment: Text.AlignHCenter
@@ -841,19 +908,19 @@ index 000000000..d87fad680
 +    // Hit testing uses the target layout, independent of these moving slices.
 +    Behavior on x {
 +      enabled: peek.open && peek.rise > 0 && !sizeSlider.dragging
-+      NumberAnimation { duration: Style.duration(180); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
++      NumberAnimation { duration: Style.duration(140); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
 +    }
 +    Behavior on y {
 +      enabled: peek.open && peek.rise > 0 && !sizeSlider.dragging
-+      NumberAnimation { duration: Style.duration(180); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
++      NumberAnimation { duration: Style.duration(140); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
 +    }
 +    Behavior on width {
 +      enabled: peek.open && peek.rise > 0 && !sizeSlider.dragging
-+      NumberAnimation { duration: Style.duration(180); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
++      NumberAnimation { duration: Style.duration(140); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
 +    }
 +    Behavior on height {
 +      enabled: peek.open && peek.rise > 0 && !sizeSlider.dragging
-+      NumberAnimation { duration: Style.duration(180); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
++      NumberAnimation { duration: Style.duration(140); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
 +    }
 +
 +    Item {
@@ -933,7 +1000,9 @@ index 000000000..d87fad680
 +          height: width / shape
 +          constraintSize: Qt.size(peek.expandedWidth, peek.expandedHeight)
 +          captureSource: slice.toplevel
-+          live: true
++          // Capture every slice immediately until its first frame arrives, then keep
++          // streaming live only for the focused wide slice while open.
++          live: (peek.open && slice.chosen) || !view.hasContent
 +        }
 +      }
 +

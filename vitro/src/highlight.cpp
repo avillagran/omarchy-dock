@@ -229,12 +229,14 @@ static void quantGlowParams(double& pad, double& rr) {
 // mathematically indistinguishable for a wide Gaussian falloff and ~37x faster with minimal VRAM.
 SP<Render::ITexture> CManager::hlGlowTex(double pad, double rr, const SHlStyle& st, int piece, double strength) {
     quantGlowParams(pad, rr);
-    const int         C   = (int)std::ceil(pad + rr) + 2;
-    const std::string key = "g" + std::to_string(C) + "/" + std::to_string((int)pad) + "/" + std::to_string((int)rr) + "/" + colKey(st) + "/" + std::to_string((int)(strength * 100)) + "/" + std::to_string(piece);
+    const int         C      = (int)std::ceil(pad + rr) + 2;
+    const std::string prefix = "g" + std::to_string(C) + "/" + std::to_string((int)pad) + "/" + std::to_string((int)rr) + "/" + colKey(st) + "/" + std::to_string((int)(strength * 100)) + "/";
+    const std::string key    = prefix + std::to_string(piece);
     if (const auto it = m_hlTex.find(key); it != m_hlTex.end())
         return it->second;
     if (m_hlTex.size() > 512)
         m_hlTex.clear();
+
     const double sigma = pad / 2.3;
     const double half  = C - pad, inner = half - rr;
     auto         alphaAt = [&](double px, double py) {
@@ -245,40 +247,73 @@ SP<Render::ITexture> CManager::hlGlowTex(double pad, double rr, const SHlStyle& 
         a *= 1.0 - t * t * (3 - 2 * t); // exactly zero at the reach, so no edge shows
         return std::clamp(a * strength, 0.0, 1.0);
     };
-    const int    N  = std::clamp(C, 4, 64);
+    auto packPx = [&](double a) -> uint32_t {
+        const auto c = [&](float v) { return (uint32_t)std::lround(v * a * 255.0); };
+        return ((uint32_t)std::lround(a * 255.0) << 24) | (c(st.r) << 16) | (c(st.g) << 8) | c(st.b);
+    };
+
+    const int    N  = std::clamp(C, 4, 48);
     const double sc = (double)C / N;
-    int          w = N, h = N, ox = 0, oy = 0;
-    if (piece == 1)
-        ox = C;
-    else if (piece == 2)
-        ox = C, oy = C;
-    else if (piece == 3)
-        oy = C;
-    else if (piece == 4)
-        w = 1, ox = C;
-    else if (piece == 5)
-        h = 1, ox = C, oy = C;
-    else if (piece == 6)
-        w = 1, ox = C, oy = C;
-    else if (piece == 7)
-        h = 1, oy = C;
-    auto*          surf   = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
-    unsigned char* data   = cairo_image_surface_get_data(surf);
-    const int      stride = cairo_image_surface_get_stride(surf);
-    for (int y = 0; y < h; ++y) {
-        const double py = (h == 1) ? (double)oy : (oy + (y + 0.5) * sc);
-        auto*        row = reinterpret_cast<uint32_t*>(data + y * stride);
-        for (int x = 0; x < w; ++x) {
-            const double px = (w == 1) ? (double)ox : (ox + (x + 0.5) * sc);
-            const double a  = alphaAt(px, py);
-            const auto   c  = [&](float v) { return (uint32_t)std::lround(v * a * 255.0); };
-            row[x]          = ((uint32_t)std::lround(a * 255.0) << 24) | (c(st.r) << 16) | (c(st.g) << 8) | c(st.b);
+
+    if (piece < 4) {
+        // Compute top-left quarter (piece 0) once and mirror into all 4 corners (4x fewer erfc() calls).
+        std::vector<uint32_t> base((size_t)N * (size_t)N);
+        for (int y = 0; y < N; ++y) {
+            const double py = (y + 0.5) * sc;
+            for (int x = 0; x < N; ++x)
+                base[(size_t)y * N + x] = packPx(alphaAt((x + 0.5) * sc, py));
         }
+        SP<Render::ITexture> ret;
+        for (int q = 0; q < 4; ++q) {
+            const bool     fx     = (q == 1 || q == 2);
+            const bool     fy     = (q == 2 || q == 3);
+            auto*          surf   = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, N, N);
+            unsigned char* data   = cairo_image_surface_get_data(surf);
+            const int      stride = cairo_image_surface_get_stride(surf);
+            for (int y = 0; y < N; ++y) {
+                const int sy  = fy ? (N - 1 - y) : y;
+                auto*     row = reinterpret_cast<uint32_t*>(data + y * stride);
+                for (int x = 0; x < N; ++x)
+                    row[x] = base[(size_t)sy * N + (fx ? (N - 1 - x) : x)];
+            }
+            cairo_surface_mark_dirty(surf);
+            auto tex = finishSurf(surf);
+            m_hlTex.emplace(prefix + std::to_string(q), tex);
+            if (q == piece)
+                ret = tex;
+        }
+        return ret;
     }
-    cairo_surface_mark_dirty(surf);
-    auto tex = finishSurf(surf);
-    m_hlTex.emplace(key, tex);
-    return tex;
+
+    // Strips (4: top 1xN, 5: right Nx1, 6: bottom 1xN, 7: left Nx1) share the exact same 1D profile.
+    std::vector<uint32_t> prof((size_t)N);
+    for (int i = 0; i < N; ++i)
+        prof[(size_t)i] = packPx(alphaAt((double)C, (i + 0.5) * sc));
+
+    SP<Render::ITexture> ret;
+    for (int p = 4; p < 8; ++p) {
+        const bool     horiz  = (p == 5 || p == 7);
+        const bool     rev    = (p == 5 || p == 6);
+        const int      w      = horiz ? N : 1;
+        const int      h      = horiz ? 1 : N;
+        auto*          surf   = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+        unsigned char* data   = cairo_image_surface_get_data(surf);
+        const int      stride = cairo_image_surface_get_stride(surf);
+        if (horiz) {
+            auto* row = reinterpret_cast<uint32_t*>(data);
+            for (int x = 0; x < N; ++x)
+                row[x] = prof[(size_t)(rev ? (N - 1 - x) : x)];
+        } else {
+            for (int y = 0; y < N; ++y)
+                *reinterpret_cast<uint32_t*>(data + y * stride) = prof[(size_t)(rev ? (N - 1 - y) : y)];
+        }
+        cairo_surface_mark_dirty(surf);
+        auto tex = finishSurf(surf);
+        m_hlTex.emplace(prefix + std::to_string(p), tex);
+        if (p == piece)
+            ret = tex;
+    }
+    return ret;
 }
 
 SP<Render::ITexture> CManager::hlDot(double d, const SHlStyle& st) {

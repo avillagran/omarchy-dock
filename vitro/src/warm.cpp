@@ -11,10 +11,12 @@
 #include <hyprland/src/helpers/time/Time.hpp>
 #include <hyprland/src/managers/eventLoop/EventLoopManager.hpp>
 #include <hyprland/src/output/Monitor.hpp>
+#include <hyprland/src/render/OpenGL.hpp>
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/render/pass/ClearPassElement.hpp>
 
 #include <algorithm>
+#include <climits>
 
 using namespace vitro;
 
@@ -43,28 +45,62 @@ void CManager::forgetSnap(void* key) {
     m_snapCache.erase(key);
 }
 
-// An output buffer of exactly this size that nothing holds.
-SP<Render::IFramebuffer> CManager::takeOutFb(int w, int h) {
-    auto& list = m_outPool[{w, h}];
-    for (auto& b : list) {
-        if (b.fb.strongRef() == 1) { // nothing holds it: the compositor is done with what a window drew into it
+// An output buffer that fits (reqW, reqH) and nothing holds.
+// Prefers an exact bucket match, then reuses the smallest idle buffer within 2x area
+// to avoid mid-animation DRM ioctl allocations as windows shrink/grow through size tiers.
+SP<Render::IFramebuffer> CManager::takeOutFb(int reqW, int reqH, int* gotW, int* gotH) {
+    auto& exact = m_outPool[{reqW, reqH}];
+    for (auto& b : exact) {
+        if (b.frame != m_frameNo && b.fb.strongRef() == 1) {
             b.frame = m_frameNo;
             b.used  = Clock::now();
+            if (gotW) *gotW = reqW;
+            if (gotH) *gotH = reqH;
             return b.fb;
         }
     }
+    const int64_t reqArea = (int64_t)reqW * reqH;
+    const int64_t maxArea = reqArea + reqArea / 4; // reuse idle FBO only within 1.25x area so fill-rate stays tight
+    SOutBuf*      best    = nullptr;
+    int           bestW = 0, bestH = 0;
+    int64_t       bestArea = INT64_MAX;
+    for (auto& [sz, list] : m_outPool) {
+        if (sz.first < reqW || sz.second < reqH)
+            continue;
+        const int64_t area = (int64_t)sz.first * sz.second;
+        if (area > maxArea || area >= bestArea)
+            continue;
+        for (auto& b : list) {
+            if (b.frame != m_frameNo && b.fb.strongRef() == 1) {
+                best     = &b;
+                bestW    = sz.first;
+                bestH    = sz.second;
+                bestArea = area;
+                break;
+            }
+        }
+    }
+    if (best) {
+        best->frame = m_frameNo;
+        best->used  = Clock::now();
+        if (gotW) *gotW = bestW;
+        if (gotH) *gotH = bestH;
+        return best->fb;
+    }
     auto fb = g_pHyprRenderer->createFB("vitro-out");
-    if (!fb || !fb->alloc(w, h))
+    if (!fb || !fb->alloc(reqW, reqH))
         return nullptr;
     if (static const bool TRACE = getenv("VITRO_TRACE") != nullptr; TRACE) {
-        char line[200];
+        char        line[200];
         std::string refs;
-        for (auto& b : list)
+        for (auto& b : exact)
             refs += std::to_string(b.fb.strongRef()) + (b.frame == m_frameNo ? "* " : " ");
-        snprintf(line, sizeof line, "[vitro-trace] new out buffer %dx%d (frame %lu, existing refs: %s)\n", w, h, (unsigned long)m_frameNo, refs.c_str());
+        snprintf(line, sizeof line, "[vitro-trace] new out buffer %dx%d (frame %lu, existing refs: %s)\n", reqW, reqH, (unsigned long)m_frameNo, refs.c_str());
         prof::writeLine(line);
     }
-    list.push_back({fb, m_frameNo, Clock::now()});
+    exact.push_back({fb, m_frameNo, Clock::now()});
+    if (gotW) *gotW = reqW;
+    if (gotH) *gotH = reqH;
     return fb;
 }
 
@@ -85,6 +121,7 @@ SP<Render::IFramebuffer> CManager::takeEmptyFb(Render::CRenderContext& ctx) {
         rd2.damage = CRegion{0.0, 0.0, 1.0, 1.0};
         rd2.fbSize = Vector2D{1, 1};
         g_pHyprRenderer->setProjectionType(ctx, Render::RPT_EXPORT);
+        Render::GL::g_pHyprOpenGL->scissor(ctx, CBox{});
         g_pHyprRenderer->draw(ctx, CClearPassElement::SClearData{CHyprColor(0, 0, 0, 0)});
     }
     rd2.damage = od;
@@ -167,5 +204,15 @@ void CManager::ovWarmText() {
         if (title.size() > 42)
             title = title.substr(0, 40) + "...";
         text(title, (int)(13 * S), false);
+    }
+    // Pre-warm the active glow/spotlight textures so the very first hover has zero Cairo/erfc spike.
+    const auto& st = m_fxOv.cur;
+    if (st.mask & fxBit(FX_GLOW)) {
+        hlGlowTex(st.glow * S, 6.0 * S, st, 0, 1.0);
+        hlGlowTex(st.glow * S, 6.0 * S, st, 4, 1.0);
+    }
+    if (st.mask & fxBit(FX_SPOTLIGHT)) {
+        hlGlowTex(std::max(140.0 * S, st.glow * 6.0 * S), 6.0 * S, st, 0, 0.52);
+        hlGlowTex(std::max(140.0 * S, st.glow * 6.0 * S), 6.0 * S, st, 4, 0.52);
     }
 }

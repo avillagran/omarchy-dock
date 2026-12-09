@@ -192,15 +192,15 @@ namespace {
     };
 
     // Pass-time damage clip used by floating focus cross-dissolve so the previous window only dissolves inside the
-    // overlap with the newly focused window (zero double-alpha darkening on translucent non-overlapping regions).
+    // overlap with the newly focused window (excluding any pinned windows rendered above normal floats).
     class CClipPhaseElement : public IPassElement {
       public:
         static inline std::vector<CRegion> s_stack;
-        CClipPhaseElement(bool push, CBox clipPx = {}) : m_push(push), m_clip(clipPx) {}
+        CClipPhaseElement(bool push, CRegion clipPx = {}) : m_push(push), m_clip(std::move(clipPx)) {}
         virtual std::vector<UP<IPassElement>> draw(Render::CRenderContext& ctx) override {
             if (m_push) {
                 s_stack.push_back(ctx.m_data.damage.copy());
-                ctx.m_data.damage.intersect(CRegion{m_clip});
+                ctx.m_data.damage.intersect(m_clip);
             } else if (!s_stack.empty()) {
                 ctx.m_data.damage = s_stack.back().copy();
                 s_stack.pop_back();
@@ -227,8 +227,8 @@ namespace {
         }
 
       private:
-        bool m_push;
-        CBox m_clip;
+        bool    m_push;
+        CRegion m_clip;
     };
 
     bool eligible(const PHLWINDOW& w, const PHLMONITOR& mon) {
@@ -260,7 +260,7 @@ namespace {
         if (s.ovGroup == curWs)
             return true;
         const auto w = s.window.lock();
-        return s.widget && widgetIsPinned(w);
+        return widgetIsPinned(w);
     }
 
     double cfgF(const SP<Config::Values::CFloatValue>& v, double fallback) {
@@ -317,7 +317,7 @@ void CManager::ovRefresh() {
     for (const auto& w : Desktop::windowState()->windows()) {
         if (!eligible(w, mon))
             continue;
-        if (!m_opt.ovWorkspaces && wsNum(w->m_workspace) != ov.curWs)
+        if (!m_opt.ovWorkspaces && wsNum(w->m_workspace) != ov.curWs && !widgetIsPinned(w))
             continue;
         auto& s   = ensure(w);
         void* key = w.get();
@@ -380,7 +380,7 @@ void CManager::ovRefresh() {
     ov.others.clear();
     for (auto* key : ov.items) {
         const auto w = findByKey(key)->window.lock();
-        if (!w || !w->m_workspace || w->m_workspace == mon->m_activeWorkspace)
+        if (!w || !w->m_workspace || w->m_workspace == mon->m_activeWorkspace || widgetIsPinned(w))
             continue;
         const bool known = std::ranges::any_of(ov.others, [&](const PHLWORKSPACEREF& r) { return r.lock() == w->m_workspace; });
         if (!known)
@@ -459,6 +459,9 @@ void CManager::ovOpen() {
         return;
     ov.open = true;
     ov.p.set(1.0, durationMs(), !animationsOn());
+    ov.blurOff  = true;
+    m_blurDirty = true;
+    syncBlur(); // avoid double-pass blur + Kawase stall on opening frame 1
     if (Animation::mgr())
         Animation::mgr()->requestTick();
     if (const auto mon = ov.mon.lock())
@@ -475,6 +478,14 @@ void CManager::ovClose(bool instant) {
     ov.toolHoverKey      = nullptr;
     ov.toolHoverKind     = 0;
     ov.toolPressed       = false;
+    // Release no_focus immediately once closing begins so workspace switches or focus changes during
+    // the closing animation never hit stale no_focus windows and drop focus.
+    for (auto* key : ov.items) {
+        if (auto* s = findByKey(key)) {
+            s->ovPicked = true;
+            syncInputBlock(*s);
+        }
+    }
     ov.p.set(0.0, durationMs(), instant || !animationsOn());
     if (Animation::mgr())
         Animation::mgr()->requestTick();
@@ -630,7 +641,7 @@ void CManager::syncBlur() {
         const auto w = s.window.lock();
         if (!w)
             continue;
-        const bool wantOff = (ov.blurOff && s.ovItem) || (sw.blurOff && s.swDraw) || (desk.blurOff && s.deskItem);
+        const bool wantOff = (ov.blurOff && s.ovItem) || (sw.blurOff && s.swDraw) || (desk.blurOff && s.deskItem) || (s.dragFxMode >= 2 && s.dfx.active);
         if (wantOff && !s.noBlurSet) {
             w->m_ruleApplicator->noBlur().set(true, Desktop::Types::PRIORITY_LAYOUT);
             s.noBlurSet = true;
@@ -665,7 +676,11 @@ bool CManager::wantsSnap(const SState& s, const PHLWINDOW& w, const PHLMONITOR& 
     static const bool NOOPT = getenv("VITRO_NOOPT") != nullptr;
     if (NOOPT)
         return false;
-    return ov.active && s.ovItem && !s.dead && mon && w && w->m_workspace && mon->m_activeWorkspace && w->m_workspace != mon->m_activeWorkspace && ov.mon.lock() == mon;
+    if (!ov.active || !s.ovItem || s.dead || !mon || !w || !w->mapped() || w->isHidden() || !w->m_workspace || !mon->m_activeWorkspace)
+        return false;
+    if (widgetIsPinned(w) || w->m_workspace == mon->m_activeWorkspace || w->m_workspace->visible())
+        return false; // pinned, active or currently sliding workspace is rendered live by Hyprland
+    return ov.mon.lock() == mon;
 }
 
 void CManager::ovReleaseForced() {
@@ -706,11 +721,11 @@ void CManager::ovFrameBegin() {
                 forceWs(ref, ws);
         return;
     }
-    // blur is off once the view, switcher or show-desktop has left rest, and restored before landing back
-    const bool wantOvOff   = ov.active && ov.p.v > 0.12;
-    const bool wantSwOff   = (sw.active || sw.visual) && sw.shown && sw.dim.v > 0.12;
+    // blur is off from Frame 1 once Overview, Switcher or Show Desktop begins opening, and restored before landing back
+    const bool wantOvOff   = ov.active && (ov.p.v > 0.02 || (ov.open && ov.p.running) || (ov.gesture && !ov.gestureClosing));
+    const bool wantSwOff   = (sw.active || sw.visual) && sw.shown && (sw.dim.v > 0.02 || sw.dim.to > 0.5);
     const bool wantDeskOff = desk.active && (desk.p.v > 0.05 || (desk.open && desk.p.running));
-    if (wantOvOff != ov.blurOff || wantSwOff != sw.blurOff || wantDeskOff != desk.blurOff || ((wantOvOff || wantSwOff || wantDeskOff) && m_blurDirty)) {
+    if (wantOvOff != ov.blurOff || wantSwOff != sw.blurOff || wantDeskOff != desk.blurOff || m_blurDirty) {
         ov.blurOff   = wantOvOff;
         sw.blurOff   = wantSwOff;
         desk.blurOff = wantDeskOff;
@@ -732,10 +747,12 @@ void CManager::ovFrameBegin() {
 
     ovReleaseForced();
     ov.takePending = false;
+    if (!ov.open && !ov.gesture)
+        return; // closing: never force background workspaces or overwrite an active workspace transition
     int firstTakes = 1; // at most one background workspace captured per frame to keep opening frames under budget
     for (auto& ref : ov.others) {
         const auto ws = ref.lock();
-        if (!ws)
+        if (!ws || ws == mon->m_activeWorkspace || ws->visible())
             continue;
         bool need = ov.refreshWs.lock() == ws;
         for (auto* key : ov.items) {
@@ -871,8 +888,14 @@ void CManager::ovGestureStart(bool closing) {
     if (closing ? !(ov.active && ov.open) : (ov.active && ov.open))
         return; // nothing to open or close
 
-    if (!closing)
+    if (!closing) {
         ovBegin();
+        if (ov.active) {
+            ov.blurOff  = true;
+            m_blurDirty = true;
+            syncBlur();
+        }
+    }
     if (!ov.active)
         return;
 
@@ -1530,9 +1553,16 @@ void CManager::cancelFloatFade() {
 }
 
 void CManager::floatFadeSyncZOrder() {
+    if (!m_opt.floatFocusAnim) {
+        if (!m_floatOrder.empty())
+            m_floatOrder.clear();
+        m_floatWs  = nullptr;
+        m_floatMon = nullptr;
+        return;
+    }
     const auto mon = Desktop::focusState()->monitor();
     const auto ws  = mon ? mon->m_activeWorkspace : nullptr;
-    if (!mon || !ws || !optBool("float_focus_anim") || !animationsOn()) {
+    if (!mon || !ws || !animationsOn()) {
         m_floatOrder.clear();
         m_floatWs  = nullptr;
         m_floatMon = nullptr;
@@ -1542,6 +1572,8 @@ void CManager::floatFadeSyncZOrder() {
     auto normalFloat = [&](const PHLWINDOW& w) -> bool {
         if (!w || !w->mapped() || w->isHidden() || !w->isFloating() || w->m_monitor.lock() != mon || w->m_workspace != ws)
             return false;
+        if (widgetIsPinned(w))
+            return false; // pinned windows always render above normal floating windows
         if (Fullscreen::controller()->isFullscreen(w))
             return false;
         if (const auto* s = find(w); s && (s->widget || s->boxed || s->deskItem || s->parked || s->dead))
@@ -1549,8 +1581,10 @@ void CManager::floatFadeSyncZOrder() {
         return true;
     };
 
-    std::vector<void*>     curOrder;
-    std::vector<PHLWINDOW> curWins;
+    auto& curOrder = m_floatCurOrder;
+    auto& curWins  = m_floatCurWins;
+    curOrder.clear();
+    curWins.clear();
     for (const auto& w : Desktop::windowState()->windows()) {
         if (!normalFloat(w))
             continue;
@@ -1560,9 +1594,10 @@ void CManager::floatFadeSyncZOrder() {
 
     const bool suppress = mon.get() != m_floatMon || ws.get() != m_floatWs || ov.active || ov.p.v > 0.0 || sw.active || sw.visual || desk.active || snap.dragging;
     if (suppress) {
-        m_floatMon   = mon.get();
-        m_floatWs    = ws.get();
-        m_floatOrder = std::move(curOrder);
+        m_floatMon = mon.get();
+        m_floatWs  = ws.get();
+        m_floatOrder.swap(curOrder);
+        curWins.clear();
         return;
     }
 
@@ -1596,7 +1631,8 @@ void CManager::floatFadeSyncZOrder() {
         }
     }
 
-    m_floatOrder = std::move(curOrder);
+    m_floatOrder.swap(curOrder);
+    curWins.clear();
 }
 
 void CManager::floatFadeTick(const Clock::time_point& now, bool& moving) {
@@ -1637,7 +1673,8 @@ void CManager::drawFloatFade(Render::CRenderContext& ctx) {
         return;
     const auto mon = ctx.m_data.pMonitor.lock();
     const auto cur = m_floatFade.cur.lock();
-    if (!mon || !cur || cur->m_monitor.lock() != mon || !cur->mapped() || cur->isHidden())
+    if (!mon || !cur || cur->m_monitor.lock() != mon || !cur->mapped() || cur->isHidden() || cur->m_workspace != mon->m_activeWorkspace ||
+        widgetIsPinned(cur))
         return;
     const double a = std::clamp(m_floatFade.a.v, 0.0, 1.0);
     if (a <= 0.004)
@@ -1652,7 +1689,8 @@ void CManager::drawFloatFade(Render::CRenderContext& ctx) {
     m_preDrawing = true;
     for (const auto& pr : m_floatFade.prevs) {
         const auto prev = pr.lock();
-        if (!prev || prev == cur || !prev->mapped() || prev->isHidden() || prev->m_monitor.lock() != mon || prev->m_workspace != cur->m_workspace)
+        if (!prev || prev == cur || !prev->mapped() || prev->isHidden() || prev->m_monitor.lock() != mon || prev->m_workspace != cur->m_workspace ||
+            widgetIsPinned(prev))
             continue;
         const auto itP = std::ranges::find(all, prev);
         if (itP == all.end() || itC <= itP)
@@ -1667,10 +1705,26 @@ void CManager::drawFloatFade(Render::CRenderContext& ctx) {
         clipPx.scale(mon->m_scale);
         clipPx.expand(3.0 * mon->m_scale);
 
+        // Subtract any visible pinned windows on this monitor so the post-windows dissolve never bleeds over pinned windows.
+        CRegion clipReg{clipPx};
+        for (const auto& pw : all) {
+            if (!pw || !pw->mapped() || pw->isHidden() || pw->m_monitor.lock() != mon || !widgetIsPinned(pw))
+                continue;
+            if (const auto* ps = find(pw); ps && (ps->widget || ps->boxed || ps->dead))
+                continue;
+            CBox pb = floatVisualBox(pw);
+            pb.x -= mon->m_position.x;
+            pb.y -= mon->m_position.y;
+            pb.scale(mon->m_scale);
+            clipReg.subtract(CRegion{pb});
+        }
+        if (clipReg.empty())
+            continue;
+
         auto pres = prev->presentation().renderPresentation();
         pres.fadeAlpha *= (float)a;
 
-        Render::IHyprRenderer::addPassElement(ctx, makeUnique<CClipPhaseElement>(true, clipPx));
+        Render::IHyprRenderer::addPassElement(ctx, makeUnique<CClipPhaseElement>(true, std::move(clipReg)));
         g_pHyprRenderer->renderWindow(ctx, prev, mon, pres, Time::steadyNow(), true, Render::RENDER_PASS_ALL);
         Render::IHyprRenderer::addPassElement(ctx, makeUnique<CClipPhaseElement>(false));
     }
@@ -1678,7 +1732,7 @@ void CManager::drawFloatFade(Render::CRenderContext& ctx) {
 }
 
 void CManager::drawRaised(Render::CRenderContext& ctx) {
-    if (ov.p.v > 0.0)
+    if (ov.p.v > 0.0 || m_states.empty())
         return;
     const auto mon = ctx.m_data.pMonitor.lock();
     if (!mon)
@@ -3187,23 +3241,22 @@ bool CManager::swallowsNormalDraw(const SState& s) const {
 // and hovering an exposed widget (or moving across the short bridge onto its external Lift pill) keeps the pill visible.
 void CManager::widgetCover(Vec2 pos) {
     const auto now = Clock::now();
-    auto normalAt  = [&](Vec2 p, SState* skip) -> bool {
-        bool saved = false;
-        if (skip) {
-            saved              = skip->coverBlocked;
-            skip->coverBlocked = true;
-            syncInputBlock(*skip);
-        }
-        Desktop::CViewHitTester ht{*Desktop::viewState()};
-        const auto hit = ht.windowAt(Vector2D{p.x, p.y}, Desktop::View::RESERVED_EXTENTS | Desktop::View::INPUT_EXTENTS | Desktop::View::ALLOW_FLOATING);
-        if (skip) {
-            skip->coverBlocked = saved;
-            syncInputBlock(*skip);
-        }
-        if (!hit)
+    // Pure read-only check: never toggle no_focus just to probe hit-testing (setProp re-runs dynamic window rules and can drop focus).
+    auto normalAt = [&](Vec2 p, const PHLMONITOR& mon) -> bool {
+        if (!mon)
             return false;
-        const auto* hs = find(hit);
-        return !(hs && hs->widget);
+        for (const auto& o : Desktop::windowState()->windows()) {
+            if (!o || !o->mapped() || o->isHidden() || o->m_monitor.lock() != mon)
+                continue;
+            const bool pinned = widgetIsPinned(o);
+            if (!pinned && (!o->m_workspace || !o->m_workspace->visible()))
+                continue;
+            if (const auto* os = find(o); os && (os->widget || os->boxed || os->deskItem || os->dead || os->userActive()))
+                continue;
+            if (o->getWindowBoxUnified(Desktop::View::RESERVED_EXTENTS | Desktop::View::INPUT_EXTENTS).containsPoint(Vector2D{p.x, p.y}))
+                return true;
+        }
+        return false;
     };
 
     for (auto& [k, sp] : m_states) {
@@ -3217,19 +3270,16 @@ void CManager::widgetCover(Vec2 pos) {
 
         const bool visible = widgetVisibleOn(w, mon);
         bool       blocked = false, inside = false;
-        if (ov.active || sw.shown || !visible)
+        if (!visible) {
+            // Never keep no_focus=true on off-workspace widgets: otherwise switching back to their workspace drops focus.
+            blocked = false;
+        } else if (ov.active || sw.shown) {
             blocked = true;
-        else {
+        } else {
             const CBox box = w->getWindowBoxUnified(Desktop::View::RESERVED_EXTENTS | Desktop::View::INPUT_EXTENTS);
             inside         = box.containsPoint(Vector2D{pos.x, pos.y});
-            if (inside) {
-                // Ask Hyprland what is above with the widget out of the way.
-                s.coverBlocked = true;
-                syncInputBlock(s);
-                Desktop::CViewHitTester hitTester{*Desktop::viewState()};
-                const auto hit = hitTester.windowAt(Vector2D{pos.x, pos.y}, Desktop::View::RESERVED_EXTENTS | Desktop::View::INPUT_EXTENTS | Desktop::View::ALLOW_FLOATING);
-                blocked        = hit != nullptr;
-            }
+            if (inside)
+                blocked = normalAt(pos, mon);
         }
         if (blocked != s.coverBlocked || (blocked && !s.inputBlocked)) {
             s.coverBlocked = blocked;
@@ -3245,7 +3295,7 @@ void CManager::widgetCover(Vec2 pos) {
             // Recompute placement when entering hover (or keep existing side stable while the button is showing)
             if (!s.wBtnValid || s.wBtnA.v <= 0.05) {
                 int side = 0;
-                s.wBtnBox   = computeWidgetBtn(r, mon, side, [&](Vec2 cp) { return normalAt(cp, &s); });
+                s.wBtnBox   = computeWidgetBtn(r, mon, side, [&](Vec2 cp) { return normalAt(cp, mon); });
                 s.wBtnSide  = side;
             } else {
                 s.wBtnBox = widgetBtnRectForSide(r, mon, s.wBtnSide);
@@ -3254,7 +3304,7 @@ void CManager::widgetCover(Vec2 pos) {
             if (s.wBtnValid && (s.wBtnA.v > 0.05 || s.wHover)) {
                 const bool onBtn    = s.wBtnBox.containsPoint(Vector2D{pos.x, pos.y});
                 const bool onBridge = !onBtn && widgetBtnBridge(s.wBtnBox, s.wBtnSide).containsPoint(Vector2D{pos.x, pos.y});
-                if ((onBtn || onBridge) && !normalAt(pos, &s)) {
+                if ((onBtn || onBridge) && !normalAt(pos, mon)) {
                     if (onBtn)
                         hoverPart = widgetBtnPart(s.wBtnBox, pos.x);
                     hoverBridge = onBridge;
@@ -3302,6 +3352,8 @@ PHLWINDOW CManager::widgetBtnHitAt(Vec2 pos, int* partOut) const {
 }
 
 void CManager::preDrawWidgets(Render::CRenderContext& ctx) {
+    if (m_states.empty())
+        return;
     const auto mon = ctx.m_data.pMonitor.lock();
     if (!mon)
         return;

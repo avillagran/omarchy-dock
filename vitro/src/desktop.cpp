@@ -111,9 +111,10 @@ void CManager::deskBegin(int style) {
     desk.p.to    = 0.0;
 
     for (const auto& w : list) {
-        auto& s      = ensure(w);
-        s.deskItem   = true;
-        s.deskHover  = {};
+        auto& s         = ensure(w);
+        s.deskItem      = true;
+        s.deskUnblocked = false;
+        s.deskHover     = {};
         desk.items.push_back(w.get());
         syncInputBlock(s);
         attach(s);
@@ -338,9 +339,14 @@ void CManager::deskClose(PHLWINDOW focusTarget, bool instant) {
     desk.hovered = nullptr;
     if (focusTarget)
         desk.focusOnEnd = focusTarget;
+    else if (instant)
+        desk.focusOnEnd.reset();
     for (auto* key : desk.items) {
-        if (auto* s = findByKey(key))
+        if (auto* s = findByKey(key)) {
             s->deskHover.set(0.0, 100, true);
+            s->deskUnblocked = true;
+            syncInputBlock(*s);
+        }
     }
     if (instant || !animationsOn()) {
         deskEnd(focusTarget);
@@ -382,8 +388,9 @@ void CManager::deskEnd(PHLWINDOW focusTarget) {
     syncBlur();
     for (auto* key : desk.items) {
         if (auto* s = findByKey(key)) {
-            s->deskItem  = false;
-            s->deskHover = {};
+            s->deskItem      = false;
+            s->deskUnblocked = false;
+            s->deskHover     = {};
             syncInputBlock(*s);
             if (const auto w = s->window.lock())
                 damage(w);

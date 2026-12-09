@@ -271,8 +271,13 @@ SP<ITexture> CManager::dragRampTex(int id) {
 // Physics & lifecycle
 
 void CManager::dragFxReset(SState& s) {
-    s.dfx        = SState::SDragFx{};
-    s.dragFxMode = 0;
+    const bool had = s.dfx.active || s.dragFxMode >= 2;
+    s.dfx          = SState::SDragFx{};
+    s.dragFxMode   = 0;
+    if (had) {
+        m_blurDirty = true;
+        syncBlur();
+    }
 }
 
 bool CManager::dragFxSettled(const SState& s) const {
@@ -350,6 +355,8 @@ void CManager::dragFxTick(SState& s, const PHLWINDOW& /*w*/, const CBox& box, bo
                 d.emulPts[0] = {s.dragGrab.x * box.w, s.dragGrab.y * box.h};
                 d.emulCount  = 1;
             }
+            m_blurDirty = true;
+            syncBlur();
         }
         d.wasDragged = true;
         d.releaseT   = 0.0;
@@ -707,6 +714,8 @@ void CManager::dragFxTick(SState& s, const PHLWINDOW& /*w*/, const CBox& box, bo
     if (!isDragged && dragFxSettled(s)) {
         d.active     = false;
         s.dragFxMode = 0;
+        m_blurDirty  = true;
+        syncBlur();
     }
 }
 
@@ -814,9 +823,9 @@ bool CManager::dragFxRender(CRenderContext& ctx, SState& s, const PHLWINDOW& /*w
             return true;
         }
 
-        case 3: { // 2. CLOTH (Seda Verlet 9x7 -> 16x12 shaded mesh)
+        case 3: { // 2. CLOTH (Seda Verlet 9x7 -> 12x9 shaded mesh)
             constexpr int CW = SState::SDragFx::CLOTH_W, CH = SState::SDragFx::CLOTH_H;
-            constexpr int GW = 16, GH = 12;
+            constexpr int GW = 12, GH = 9;
             const double  invW = 1.0 / std::max(1e-4, ext.w), invH = 1.0 / std::max(1e-4, ext.h);
 
             // 1-pass Laplacian smoothing on the 9x7 Verlet offsets for flowing satin folds
@@ -908,10 +917,9 @@ bool CManager::dragFxRender(CRenderContext& ctx, SState& s, const PHLWINDOW& /*w
                 }
             }
 
-            std::vector<SMeshRenderVertex> winV, shV, hiV;
+            std::vector<SMeshRenderVertex> winV, litV;
             winV.reserve(GW * GH * 6);
-            shV.reserve(GW * GH * 6);
-            hiV.reserve(GW * GH * 6);
+            litV.reserve(GW * GH * 6);
             auto emitTri = [&](const GVert& g) {
                 SMeshRenderVertex o;
                 o.x = (float)((g.scr.x - ext.x) * invW);
@@ -921,8 +929,7 @@ bool CManager::dragFxRender(CRenderContext& ctx, SState& s, const PHLWINDOW& /*w
                 winV.push_back(o);
                 o.u = g.lit;
                 o.v = 0.5F;
-                shV.push_back(o);
-                hiV.push_back(o);
+                litV.push_back(o);
             };
             for (int iy = 0; iy < GH; ++iy) {
                 for (int ix = 0; ix < GW; ++ix) {
@@ -946,8 +953,8 @@ bool CManager::dragFxRender(CRenderContext& ctx, SState& s, const PHLWINDOW& /*w
                 drawMesh(sh, gsh, (float)(0.65 * d.grabA * alpha));
             }
             drawMesh(tex, winV, alpha);
-            drawMesh(dragRampTex(1), shV, (float)(0.85 * alpha));
-            drawMesh(dragRampTex(2), hiV, (float)(0.80 * alpha));
+            drawMesh(dragRampTex(1), litV, (float)(0.85 * alpha));
+            drawMesh(dragRampTex(2), litV, (float)(0.80 * alpha));
             return true;
         }
 
@@ -979,47 +986,49 @@ bool CManager::dragFxRender(CRenderContext& ctx, SState& s, const PHLWINDOW& /*w
                 zPos[i] -= zAvg;
             }
 
-            std::vector<SMeshRenderVertex> winV, shV, hiV, hingeV;
-            winV.reserve(N * 24 * 6);
-            shV.reserve(N * 24 * 6);
-            hiV.reserve(N * 24 * 6);
+            std::vector<SMeshRenderVertex> winV, litV, hingeV;
+            constexpr int                  SU = 3, SV = 6;
+            winV.reserve(N * SU * SV * 6);
+            litV.reserve(N * SU * SV * 6);
             hingeV.reserve(3 * 6);
 
-            constexpr int SU = 3, SV = 6;
+            std::array<SMeshRenderVertex, (SU + 1) * (SV + 1)> pGrid;
             for (int i = 0; i < N; ++i) {
-                const double ang    = d.accAng[i].v;
+                const double ang   = d.accAng[i].v;
                 // Facet shading from panel angle vs top-left light
-                const float  litUv  = (float)std::clamp(0.5 + (ang / 36.0) * 0.48, 0.0, 1.0);
-                const double u0     = (double)i / N, u1 = (double)(i + 1) / N;
+                const float  litUv = (float)std::clamp(0.5 + (ang / 36.0) * 0.48, 0.0, 1.0);
+                const double u0    = (double)i / N, u1 = (double)(i + 1) / N;
 
+                for (int iy = 0; iy <= SV; ++iy) {
+                    const double fb = (double)iy / SV;
+                    const double pb = (fb - 0.5) * (vt ? box.w : box.h);
+                    for (int ix = 0; ix <= SU; ++ix) {
+                        const double fa = (double)ix / SU;
+                        const double pa = vitro::lerp(pos[i], pos[i + 1], fa);
+                        const double pz = vitro::lerp(zPos[i], zPos[i + 1], fa);
+                        const Vec2   P  = proj.at(vt ? pb : pa, vt ? pa : pb, pz);
+                        const double tu = vt ? fb : vitro::lerp(u0, u1, fa);
+                        const double tv = vt ? vitro::lerp(u0, u1, fa) : fb;
+                        auto&        o  = pGrid[iy * (SU + 1) + ix];
+                        o.x             = (float)((P.x - ext.x) * invW);
+                        o.y             = (float)((P.y - ext.y) * invH);
+                        o.u             = (float)(uBase + tu * uStep);
+                        o.v             = (float)(vBase + tv * vStep);
+                    }
+                }
+                auto add = [&](SMeshRenderVertex v) {
+                    winV.push_back(v);
+                    v.u = litUv;
+                    v.v = 0.5F;
+                    litV.push_back(v);
+                };
                 for (int iy = 0; iy < SV; ++iy) {
-                    const double b0 = (double)iy / SV, b1 = (double)(iy + 1) / SV;
+                    const int r0 = iy * (SU + 1), r1 = r0 + (SU + 1);
                     for (int ix = 0; ix < SU; ++ix) {
-                        const double a0 = (double)ix / SU, a1 = (double)(ix + 1) / SU;
-                        auto         mk = [&](double fa, double fb) {
-                            const double pa = vitro::lerp(pos[i], pos[i + 1], fa);
-                            const double pz = vitro::lerp(zPos[i], zPos[i + 1], fa);
-                            const double pb = (fb - 0.5) * (vt ? box.w : box.h);
-                            const double lx = vt ? pb : pa;
-                            const double ly = vt ? pa : pb;
-                            const Vec2   P  = proj.at(lx, ly, pz);
-                            const double tu = vt ? fb : vitro::lerp(u0, u1, fa);
-                            const double tv = vt ? vitro::lerp(u0, u1, fa) : fb;
-                            SMeshRenderVertex o;
-                            o.x = (float)((P.x - ext.x) * invW);
-                            o.y = (float)((P.y - ext.y) * invH);
-                            o.u = (float)(uBase + tu * uStep);
-                            o.v = (float)(vBase + tv * vStep);
-                            return o;
-                        };
-                        const auto p00 = mk(a0, b0), p01 = mk(a0, b1), p10 = mk(a1, b0), p11 = mk(a1, b1);
-                        auto       add = [&](SMeshRenderVertex v) {
-                            winV.push_back(v);
-                            v.u = litUv;
-                            v.v = 0.5F;
-                            shV.push_back(v);
-                            hiV.push_back(v);
-                        };
+                        const auto& p00 = pGrid[r0 + ix];
+                        const auto& p01 = pGrid[r1 + ix];
+                        const auto& p10 = pGrid[r0 + ix + 1];
+                        const auto& p11 = pGrid[r1 + ix + 1];
                         add(p00); add(p01); add(p10);
                         add(p10); add(p01); add(p11);
                     }
@@ -1040,8 +1049,8 @@ bool CManager::dragFxRender(CRenderContext& ctx, SState& s, const PHLWINDOW& /*w
                 }
             }
             drawMesh(tex, winV, alpha);
-            drawMesh(dragRampTex(1), shV, (float)(0.85 * alpha));
-            drawMesh(dragRampTex(2), hiV, (float)(0.78 * alpha));
+            drawMesh(dragRampTex(1), litV, (float)(0.85 * alpha));
+            drawMesh(dragRampTex(2), litV, (float)(0.78 * alpha));
             if (!hingeV.empty())
                 drawMesh(dragRampTex(3), hingeV, (float)(0.82 * alpha));
             return true;
@@ -1101,32 +1110,51 @@ bool CManager::dragFxRender(CRenderContext& ctx, SState& s, const PHLWINDOW& /*w
                 double h = 0.0;
                 if (d.emulDent > 0.005) {
                     for (int k = 0; k < d.emulCount; ++k) {
+                        const double rad  = (k == 0 ? 54.0 : 38.0);
+                        const double dx   = lx - d.emulPts[k].x;
+                        const double dy   = ly - d.emulPts[k].y;
+                        const double r2   = dx * dx + dy * dy;
+                        const double rad2 = rad * rad;
+                        if (r2 > rad2 * 7.8)
+                            continue;
                         const double w   = (k == 0 ? 1.0 : 0.55 * (1.0 - (double)k / SState::SDragFx::EMUL_N)) * d.emulDent;
-                        const double rad = (k == 0 ? 54.0 : 38.0);
-                        const double r2  = (lx - d.emulPts[k].x) * (lx - d.emulPts[k].x) + (ly - d.emulPts[k].y) * (ly - d.emulPts[k].y);
-                        const double g   = std::exp(-r2 / (rad * rad));
-                        const double lip = std::exp(-std::pow(std::sqrt(r2) - rad * 1.05, 2.0) / (rad * rad * 0.24));
-                        h += w * (-1.0 * g + 0.28 * lip);
+                        const double g   = std::exp(-r2 / rad2);
+                        const double dl  = std::sqrt(r2) - rad * 1.05;
+                        const double lip = std::exp(-(dl * dl) / (rad2 * 0.24));
+                        h += w * (-g + 0.28 * lip);
                     }
                 }
                 if (ripA > 0.01) {
-                    const double r  = std::hypot(lx - ripC.x, ly - ripC.y);
-                    const double dr = (r - ripR) / 28.0;
-                    h += ripA * 0.9 * std::exp(-dr * dr) * std::cos(dr * 2.4);
+                    const double dr = (std::hypot(lx - ripC.x, ly - ripC.y) - ripR) / 28.0;
+                    if (dr * dr < 8.0)
+                        h += ripA * 0.9 * std::exp(-dr * dr) * std::cos(dr * 2.4);
                 }
                 return h;
             };
+
+            // Evaluate height field ONCE per grid vertex (5x fewer transcendental calls than central-diff sampling).
+            std::array<double, (G + 1) * (G + 1)> hGrid;
+            for (int iy = 0; iy <= G; ++iy) {
+                const double ly = ((double)iy / G - 0.5) * box.h;
+                for (int ix = 0; ix <= G; ++ix)
+                    hGrid[iy * STR + ix] = evalHeight(((double)ix / G - 0.5) * box.w, ly);
+            }
+            const double invCellW = G / std::max(1.0, box.w);
+            const double invCellH = G / std::max(1.0, box.h);
 
             std::array<SMeshRenderVertex, (G + 1) * (G + 1)> winG;
             for (int iy = 0; iy <= G; ++iy) {
                 const double v  = (double)iy / G;
                 const double ly = (v - 0.5) * box.h;
+                const int    ym = std::max(0, iy - 1), yp = std::min(G, iy + 1);
+                const double iySpan = invCellH / std::max(1, yp - ym);
                 for (int ix = 0; ix <= G; ++ix) {
                     const double u  = (double)ix / G;
                     const double lx = (u - 0.5) * box.w;
-                    const double h0 = evalHeight(lx, ly);
-                    const double gx = (evalHeight(lx + 4.0, ly) - evalHeight(lx - 4.0, ly)) * 0.125;
-                    const double gy = (evalHeight(lx, ly + 4.0) - evalHeight(lx, ly - 4.0)) * 0.125;
+                    const int    xm = std::max(0, ix - 1), xp = std::min(G, ix + 1);
+                    const double h0 = hGrid[iy * STR + ix];
+                    const double gx = (hGrid[iy * STR + xp] - hGrid[iy * STR + xm]) * (invCellW / std::max(1, xp - xm));
+                    const double gy = (hGrid[yp * STR + ix] - hGrid[ym * STR + ix]) * iySpan;
 
                     const Vec2   P    = proj.at(lx, ly, h0 * 14.0);
                     const double duPx = std::clamp(gx * 260.0, -5.5, 5.5);
@@ -1254,7 +1282,7 @@ bool CManager::dragFxRender(CRenderContext& ctx, SState& s, const PHLWINDOW& /*w
         }
 
         case 8: { // 7. MAGNETIC PEEL (Despegue magnético: flexible steel/glass plate peeling from grab corner)
-            constexpr int GW = 16, GH = 12, STR = GW + 1;
+            constexpr int GW = 12, GH = 9, STR = GW + 1;
             const double  invW = 1.0 / std::max(1e-4, ext.w), invH = 1.0 / std::max(1e-4, ext.h);
             const double  p    = std::clamp(d.peel.v, 0.0, 1.15);
             // Peel axis from grab corner toward opposite far corner

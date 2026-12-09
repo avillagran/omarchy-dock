@@ -68,10 +68,6 @@ namespace {
         return w->logicalBox().value_or(w->getFullWindowBoundingBox());
     }
 
-    CBox centreBox(const CBox& b) {
-        return CBox{b.x + b.w / 2, b.y + b.h / 2, 0, 0};
-    }
-
     struct SLay {
         Pose   pose;
         double fog = 0, shade = 1, label = 0;
@@ -967,7 +963,6 @@ void CManager::carDraw(Render::CRenderContext& ctx) {
         if (ix1 <= ix0 || iy1 <= iy0)
             continue;
         const CBox inner = px(CBox{ix0, iy0, ix1 - ix0, iy1 - iy0});
-        const CBox qb    = px(CBox{q.minX, q.minY, q.maxX - q.minX, q.maxY - q.minY});
 
         // Cradle: two threads from the rail to the top corners
         if (it.hang && ui > 0.003) {
@@ -989,27 +984,24 @@ void CManager::carDraw(Render::CRenderContext& ctx) {
                 tb);
         }
 
-        // the shadow: stacked translucent rounded rects, deeper for the selection
+        // Drop shadow: single feathered rounded-box texture pass instead of 4-8 stacked full-window renderRect overdraws.
         const double selW  = it.dying ? 0.0 : 1.0 - sstep(std::min(std::abs(it.d), 1.0)); // how much of the selection this window is
         const double lk    = sw.liftA.v * selW;
         const double shade = std::clamp(it.shade, 0.0, 1.0) * alpha * ui;
         if (shade > 0.01) {
-            const CBox   wide   = CBox{inner}.expand((50 + 30 * lk) * S);
-            const int    layers = it.idx == sw.idx ? 6 + (int)(2 * lk) : 4;
-            const double step   = (it.idx == sw.idx ? 5.0 : 4.5) * S;
-            queue(
-                ctx,
-                [inner, wide, shade, round, S, layers, step, lk](Render::CRenderContext& c) {
-                    Render::GL::g_pHyprOpenGL->scissor(c, wide);
-                    for (int i = layers; i >= 1; --i) {
-                        CBox l = inner;
-                        l.expand(i * step);
-                        l.y += (7 + 9 * lk) * S;
-                        const double la = shade * 0.082 * (1.0 + 1.1 * lk) * (1.0 - (i - 1.0) / layers);
-                        Render::GL::g_pHyprOpenGL->renderRect(c, l, CHyprColor(0.0, 0.01, 0.05, la), {.round = (int)(round + i * step)});
-                    }
-                },
-                wide);
+            if (const auto shTex = dragRampTex(4); shTex && shTex->ok()) {
+                const double padX = std::clamp(inner.w * 0.14, 24.0 * S, 76.0 * S) + 18.0 * lk * S;
+                const double padY = std::clamp(inner.h * 0.14, 24.0 * S, 76.0 * S) + 18.0 * lk * S;
+                CBox         sb{inner.x - padX, inner.y - padY + (9.0 + 10.0 * lk) * S, inner.w + 2.0 * padX, inner.h + 2.0 * padY};
+                const float  sa = (float)std::clamp(shade * (0.82 + 0.36 * lk), 0.0, 1.0);
+                queue(
+                    ctx,
+                    [shTex, sb, sa](Render::CRenderContext& c) {
+                        Render::GL::g_pHyprOpenGL->scissor(c, sb);
+                        Render::GL::g_pHyprOpenGL->renderTexture(c, shTex, sb, {.a = sa});
+                    },
+                    sb);
+            }
         }
 
         const bool fxSel = !it.dying && !sw.leaving && selW > 0.02;

@@ -385,9 +385,10 @@ namespace vitro {
         double       swSlide = 0;          // carousel: an offset (in slots) a window still has to slide off after the order changed
         Clock::time_point swSlideT;
 
-        // show desktop (reveal): parted to the nearest screen edge so desktop widgets can be used freely
-        bool         deskItem = false;
-        int          deskEdge = 0;         // 0=left, 1=right, 2=top, 3=bottom
+        // Show desktop (reveal): parted to the nearest screen edge so desktop widgets can be used freely
+        bool         deskItem      = false;
+        bool         deskUnblocked = false; // no_focus released while closing so workspace switches/clicks keep focus
+        int          deskEdge      = 0;     // 0=left, 1=right, 2=top, 3=bottom
         Pose         deskPose;
         SAnim        deskHover;            // 0 rest .. 1 gently nudged inward on hover
 
@@ -395,7 +396,7 @@ namespace vitro {
         bool userActive() const;
         // Pointer focus must skip this window.
         bool inputWanted() const {
-            return userActive() || (ovItem && !ovPicked) || deskItem || coverBlocked || raisedBlock;
+            return userActive() || (ovItem && !ovPicked) || (deskItem && !deskUnblocked) || coverBlocked || raisedBlock;
         }
         // Nothing left to animate and nothing displaced.
         bool settled() const;
@@ -627,9 +628,11 @@ namespace vitro {
             SAnim                     a;
             bool                      active = false;
         } m_floatFade;
-        std::vector<void*> m_floatOrder;
-        void*              m_floatWs  = nullptr;
-        void*              m_floatMon = nullptr;
+        std::vector<void*>     m_floatOrder;
+        std::vector<void*>     m_floatCurOrder;
+        std::vector<PHLWINDOW> m_floatCurWins;
+        void*                  m_floatWs  = nullptr;
+        void*                  m_floatMon = nullptr;
         void               floatFadeSyncZOrder();
         void               floatFadeTick(const Clock::time_point& now, bool& moving);
         void               drawFloatFade(Render::CRenderContext& ctx);
@@ -967,6 +970,7 @@ namespace vitro {
         void          ovToggle();
         void          ovOpen();
         void          ovClose(bool instant = false);
+        void          ovEnd();
         void          swToOverview();
         void          ovToSwitcher();
         void          ovSetProgress(double p); // gesture and debug driver
@@ -1089,7 +1093,6 @@ namespace vitro {
         void          damageIfMoved(SState& s, const PHLWINDOW& w);
 
         void          ovBegin();
-        void          ovEnd();
         void          ovLayout();
         void          ovPick(SState* s);
         void          ovSelect(void* key);
@@ -1127,8 +1130,9 @@ namespace vitro {
             bool close        = true;
             bool ovTitles     = true;
             bool ovWorkspaces = true;
-            bool swWorkspaces = true;
-            int  dragEffect   = 1; // 0=off, 1=tilt, 2=glass, 3=cloth, 4=accordion, 5=echoes, 6=emulsion, 7=deck, 8=peel, 9=threads
+            bool swWorkspaces   = true;
+            bool floatFocusAnim = true;
+            int  dragEffect     = 1; // 0=off, 1=tilt, 2=glass, 3=cloth, 4=accordion, 5=echoes, 6=emulsion, 7=deck, 8=peel, 9=threads
         } m_opt;
         void          refreshOptCache();
 
@@ -1157,7 +1161,7 @@ namespace vitro {
         std::map<std::pair<int, int>, std::vector<SOutBuf>> m_outPool;
         SP<Render::IFramebuffer>                            m_emptyFb; // persistent 1x1 transparent FB for swallowed draws
         SP<CEventLoopTimer>                                 m_warmTimer;
-        SP<Render::IFramebuffer>  takeOutFb(int w, int h);
+        SP<Render::IFramebuffer>  takeOutFb(int reqW, int reqH, int* gotW = nullptr, int* gotH = nullptr);
         SP<Render::IFramebuffer>  takeEmptyFb(Render::CRenderContext& ctx);
         void          warmArm();   // the view closed: a slow timer frees the buffers once they have been idle for `keep_warm` seconds
         void          warmSweep(bool all);
