@@ -1724,9 +1724,25 @@ void CManager::drawFloatFade(Render::CRenderContext& ctx) {
         auto pres = prev->presentation().renderPresentation();
         pres.fadeAlpha *= (float)a;
 
+        // Suppress prev's blur & shadow during the overlap cross-fade: with
+        // blur enabled (especially blur.xray = true), rendering prev at
+        // fadeAlpha < 1 otherwise composites wallpaper blur over cur in the
+        // overlap rect, causing a visible flash on every floating focus switch.
+        const bool hadNoBlur   = prev->m_ruleApplicator->noBlur().valueOrDefault();
+        const bool hadNoShadow = prev->m_ruleApplicator->noShadow().valueOrDefault();
+        if (!hadNoBlur)
+            prev->m_ruleApplicator->noBlur().set(true, Desktop::Types::PRIORITY_LAYOUT);
+        if (!hadNoShadow)
+            prev->m_ruleApplicator->noShadow().set(true, Desktop::Types::PRIORITY_LAYOUT);
+
         Render::IHyprRenderer::addPassElement(ctx, makeUnique<CClipPhaseElement>(true, std::move(clipReg)));
         g_pHyprRenderer->renderWindow(ctx, prev, mon, pres, Time::steadyNow(), true, Render::RENDER_PASS_ALL);
         Render::IHyprRenderer::addPassElement(ctx, makeUnique<CClipPhaseElement>(false));
+
+        if (!hadNoShadow)
+            prev->m_ruleApplicator->noShadow().unset(Desktop::Types::PRIORITY_LAYOUT);
+        if (!hadNoBlur)
+            prev->m_ruleApplicator->noBlur().unset(Desktop::Types::PRIORITY_LAYOUT);
     }
     m_preDrawing = false;
 }
