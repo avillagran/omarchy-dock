@@ -218,7 +218,7 @@ static void quantGlowParams(double& pad, double& rr) {
         rr  = std::round(rr / 4.0) * 4.0;
     } else {
         pad = std::max(4.0, std::round(pad / 2.0) * 2.0);
-        rr  = std::round(rr / 2.0) * 2.0;
+        rr  = std::round(rr / 4.0) * 4.0;
     }
 }
 

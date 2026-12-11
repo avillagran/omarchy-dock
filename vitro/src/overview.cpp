@@ -643,11 +643,24 @@ void CManager::syncBlur() {
             continue;
         const bool wantOff = (ov.blurOff && s.ovItem) || (sw.blurOff && s.swDraw) || (desk.blurOff && s.deskItem) || (s.dragFxMode >= 2 && s.dfx.active);
         if (wantOff && !s.noBlurSet) {
-            w->m_ruleApplicator->noBlur().set(true, Desktop::Types::PRIORITY_LAYOUT);
-            s.noBlurSet = true;
+            if (!w->m_ruleApplicator->noBlur().valueOrDefault()) {
+                w->m_ruleApplicator->noBlur().set(true, Desktop::Types::PRIORITY_LAYOUT);
+                s.noBlurSet = true;
+            }
         } else if (!wantOff && s.noBlurSet) {
             w->m_ruleApplicator->noBlur().unset(Desktop::Types::PRIORITY_LAYOUT);
             s.noBlurSet = false;
+        }
+        // Also suppress Hyprland's floating drop shadow while Overview, Switcher, Desktop, or custom DragFx
+        // renders the window (Switcher and DragFx draw their own shadow, and Overview shrinks onto a dark scrim).
+        if (wantOff && !s.noShadowSet) {
+            if (!w->m_ruleApplicator->noShadow().valueOrDefault()) {
+                w->m_ruleApplicator->noShadow().set(true, Desktop::Types::PRIORITY_LAYOUT);
+                s.noShadowSet = true;
+            }
+        } else if (!wantOff && s.noShadowSet) {
+            w->m_ruleApplicator->noShadow().unset(Desktop::Types::PRIORITY_LAYOUT);
+            s.noShadowSet = false;
         }
     }
     m_blurDirty = false;
@@ -658,17 +671,22 @@ void CManager::ovSetBlurOff(bool off) {
     syncBlur();
 }
 
-// Every window we told not to blur gets it back (the view closing, or the plugin unloading).
+// Every window we told not to blur/shadow gets it back (the view closing, or the plugin unloading).
 void CManager::releaseBlur() {
     ov.blurOff   = false;
     sw.blurOff   = false;
     desk.blurOff = false;
     for (auto& [k, s] : m_states) {
-        if (!s->noBlurSet)
-            continue;
-        if (const auto w = s->window.lock())
-            w->m_ruleApplicator->noBlur().unset(Desktop::Types::PRIORITY_LAYOUT);
-        s->noBlurSet = false;
+        if (s->noBlurSet) {
+            if (const auto w = s->window.lock())
+                w->m_ruleApplicator->noBlur().unset(Desktop::Types::PRIORITY_LAYOUT);
+            s->noBlurSet = false;
+        }
+        if (s->noShadowSet) {
+            if (const auto w = s->window.lock())
+                w->m_ruleApplicator->noShadow().unset(Desktop::Types::PRIORITY_LAYOUT);
+            s->noShadowSet = false;
+        }
     }
 }
 
@@ -749,7 +767,9 @@ void CManager::ovFrameBegin() {
     ov.takePending = false;
     if (!ov.open && !ov.gesture)
         return; // closing: never force background workspaces or overwrite an active workspace transition
-    int firstTakes = 1; // at most one background workspace captured per frame to keep opening frames under budget
+    // On opening Frame 1 (ov.p.fresh), active-workspace windows already rasterize into source FBOs and
+    // claim output FBOs; defer off-workspace snapshot capture to Frame 2 (~8ms later while side cards fade in).
+    int firstTakes = ov.p.fresh ? 0 : 1; // at most one background workspace captured per frame to keep opening frames under budget
     for (auto& ref : ov.others) {
         const auto ws = ref.lock();
         if (!ws || ws == mon->m_activeWorkspace || ws->visible())

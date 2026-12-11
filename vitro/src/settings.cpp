@@ -729,17 +729,22 @@ void CManager::resetSettings() {
 }
 
 void CManager::refreshOptCache() {
-    m_opt.badges       = optBool("show_badges");
-    m_opt.captions     = optBool("show_captions");
-    m_opt.hints        = optBool("show_hints");
-    m_opt.strip        = optBool("show_strip");
-    m_opt.close        = optBool("show_close");
-    m_opt.ovTitles     = optBool("overview_titles");
-    m_opt.ovWorkspaces = optBool("overview_workspaces");
+    m_opt.badges         = optBool("show_badges");
+    m_opt.captions       = optBool("show_captions");
+    m_opt.hints          = optBool("show_hints");
+    m_opt.strip          = optBool("show_strip");
+    m_opt.close          = optBool("show_close");
+    m_opt.ovTitles       = optBool("overview_titles");
+    m_opt.ovWorkspaces   = optBool("overview_workspaces");
     m_opt.swWorkspaces   = optBool("switcher_workspaces");
     m_opt.floatFocusAnim = optBool("float_focus_anim");
+    m_opt.boxPeekFrame   = optStr("box_peek_frame") != "none";
     m_panelOpen          = optBool("panel_open");
     m_opt.dragEffect     = effDragEffect();
+    const double optTilt = optNum("drag_tilt_max");
+    m_opt.dragTiltMax    = optTilt > 0.1 ? optTilt : (g_config.dragTiltMax ? g_config.dragTiltMax->value() : 14.0);
+    m_opt.snapDist       = std::clamp(optNum("snap_distance"), 6.0, 48.0);
+    m_opt.snapPush       = std::clamp(optNum("snap_push"), 14.0, 96.0);
 }
 
 // Makes the effective values show: the open session changes style, darkness, thumbnails and highlight at once (each with its

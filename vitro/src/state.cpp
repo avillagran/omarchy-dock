@@ -403,6 +403,14 @@ void CManager::forget(void* key) {
     const auto w = it->second->window.lock();
     it->second->dead = true;
     if (w && w->mapped()) {
+        if (it->second->noBlurSet) {
+            w->m_ruleApplicator->noBlur().unset(Desktop::Types::PRIORITY_LAYOUT);
+            it->second->noBlurSet = false;
+        }
+        if (it->second->noShadowSet) {
+            w->m_ruleApplicator->noShadow().unset(Desktop::Types::PRIORITY_LAYOUT);
+            it->second->noShadowSet = false;
+        }
         applyDragAlpha(*it->second, w, true);
         syncInputBlock(*it->second);
         damage(w);
@@ -660,7 +668,6 @@ void CManager::tick() {
     if (g_layoutManager) {
         const auto& dc = g_layoutManager->dragController();
         if (dc && dc->mode() == MBIND_MOVE && dc->dragThresholdReached() && !dc->draggingTiled()) {
-            dragFx = effDragEffect();
             if (dragFx > 0) {
                 if (const auto t = dc->target()) {
                     const auto w = t->window();
@@ -701,8 +708,7 @@ void CManager::tick() {
         inHand = nullptr;
     m_dimming = inHand != nullptr || m_handKey != nullptr;
 
-    const double optTilt = optNum("drag_tilt_max");
-    const double maxTilt = optTilt > 0.1 ? optTilt : cfgF(g_config.dragTiltMax, 14);
+    const double maxTilt = m_opt.dragTiltMax;
 
     bool any = m_boxBusy;
     m_boxBusy = false;
@@ -747,11 +753,12 @@ void CManager::tick() {
         widgetTick(dt, wm);
         any |= wm;
     }
-    std::vector<void*> keys;
+    m_tickKeys.clear();
+    m_tickKeys.reserve(m_states.size());
     for (auto& [k, s] : m_states)
-        keys.push_back(k);
+        m_tickKeys.push_back(k);
 
-    for (auto* key : keys) {
+    for (auto* key : m_tickKeys) {
         auto* s = findByKey(key);
         if (!s)
             continue;

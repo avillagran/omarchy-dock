@@ -824,12 +824,9 @@ void CManager::carTick(const Clock::time_point& now, bool& moving) {
 
 // The vignette, scaled by the backdrop setting: below 1 the texture is drawn fainter, above 1 a second pass deepens it.
 void CManager::swScrim(Render::CRenderContext& ctx, double ui, const CBox& full) {
-    if (!sw.scrimTex || sw.scrimW != full.w || sw.scrimH != full.h) {
-        sw.scrimTex = uiScrim(full.w, full.h);
-        sw.scrimW   = full.w;
-        sw.scrimH   = full.h;
-    }
-    const auto   tex = sw.scrimTex;
+    if (!m_scrimTex || !m_scrimTex->ok())
+        m_scrimTex = uiScrim(full.w, full.h);
+    const auto   tex = m_scrimTex;
     const double k   = std::clamp(sw.kA.v, 0.3, 1.5);
     const double a1  = ui * std::min(k, 1.0);
     const double a2  = k > 1.0 ? ui * std::clamp((1.0 - (1.0 - k * 0.7) / 0.3) / 0.7, 0.0, 1.0) : 0.0;

@@ -414,19 +414,25 @@ void CManager::dragFxTick(SState& s, const PHLWINDOW& /*w*/, const CBox& box, bo
             const double dyRest = box.h / (CH - 1);
             const double diagR  = std::hypot(dxRest, dyRest);
 
-            const int    steps = std::clamp((int)std::ceil(dt / (1.0 / 240.0)), 1, 6);
-            const double h     = dt / steps;
-            const double damp  = isDragged ? 0.986 : 0.972;
+            const int    steps  = std::clamp((int)std::ceil(dt / (1.0 / 240.0)), 1, 6);
+            const double h      = dt / steps;
+            const double invH   = 1.0 / std::max(1e-4, h);
+            const double h2     = h * h;
+            const double damp   = isDragged ? 0.986 : 0.972;
             const double stepDx = delta.x / steps, stepDy = delta.y / steps;
+            constexpr double pinR  = 1.15;
+            constexpr double pinR2 = pinR * pinR;
 
             for (int st = 0; st < steps; ++st) {
                 for (int iy = 0; iy < CH; ++iy) {
+                    const double dyg = iy - gy;
                     for (int ix = 0; ix < CW; ++ix) {
-                        auto&        n    = d.cloth[iy * CW + ix];
-                        const double dist = std::hypot(ix - gx, iy - gy);
+                        auto&        n     = d.cloth[iy * CW + ix];
+                        const double dxg   = ix - gx;
+                        const double dist2 = dxg * dxg + dyg * dyg;
                         // Grab pin holds the exact cursor neighborhood lifted at z = +26
-                        if (isDragged && dist < 1.15) {
-                            const double pinW = std::clamp(1.0 - dist / 1.15, 0.0, 1.0);
+                        if (isDragged && dist2 < pinR2) {
+                            const double pinW = std::clamp(1.0 - std::sqrt(dist2) / pinR, 0.0, 1.0);
                             n.ox              = vitro::lerp(n.ox, 0.0, pinW * 0.85);
                             n.oy              = vitro::lerp(n.oy, 0.0, pinW * 0.85);
                             n.oz              = vitro::lerp(n.oz, 26.0 * K, pinW * 0.85);
@@ -446,7 +452,7 @@ void CManager::dragFxTick(SState& s, const PHLWINDOW& /*w*/, const CBox& box, bo
                         double ax = 0.0, ay = 0.0, az = 0.0;
                         if (isDragged) {
                             ay += 135.0 * K;
-                            az += -75.0 * K - 0.14 * (stepDx * (ix - gx) + stepDy * (iy - gy)) / std::max(1e-4, h);
+                            az += -75.0 * K - 0.14 * (stepDx * dxg + stepDy * dyg) * invH;
                             // Soft tether prevents wild crinkling while preserving flowing folds
                             ax += -38.0 * n.ox;
                             ay += -38.0 * n.oy;
@@ -456,12 +462,12 @@ void CManager::dragFxTick(SState& s, const PHLWINDOW& /*w*/, const CBox& box, bo
                             ay += -145.0 * n.oy;
                             az += -165.0 * n.oz;
                         }
-                        n.ox = std::clamp(n.ox + vx + ax * h * h, -88.0, 88.0);
-                        n.oy = std::clamp(n.oy + vy + ay * h * h, -88.0, 88.0);
-                        n.oz = std::clamp(n.oz + vz + az * h * h, -72.0, 72.0);
+                        n.ox = std::clamp(n.ox + vx + ax * h2, -88.0, 88.0);
+                        n.oy = std::clamp(n.oy + vy + ay * h2, -88.0, 88.0);
+                        n.oz = std::clamp(n.oz + vz + az * h2, -72.0, 72.0);
                     }
                 }
-                // Structural & shear distance constraints (5 passes for silky satin drape)
+                // Structural & shear distance constraints (4 passes for silky satin drape)
                 auto relax = [&](int aIdx, int bIdx, double restLen, double bxOff, double byOff) {
                     auto&        a  = d.cloth[aIdx];
                     auto&        b  = d.cloth[bIdx];
@@ -479,7 +485,7 @@ void CManager::dragFxTick(SState& s, const PHLWINDOW& /*w*/, const CBox& box, bo
                     b.oy -= dy * corr;
                     b.oz -= dz * corr;
                 };
-                for (int it = 0; it < 5; ++it) {
+                for (int it = 0; it < 4; ++it) {
                     for (int iy = 0; iy < CH; ++iy) {
                         for (int ix = 0; ix < CW; ++ix) {
                             const int idx = iy * CW + ix;
@@ -746,7 +752,8 @@ bool CManager::dragFxRender(CRenderContext& ctx, SState& s, const PHLWINDOW& /*w
     };
 
     auto drawWindowFlat = [&](double offX = 0.0, double offY = 0.0, double dz = 0.0, float a = -1.F) {
-        std::vector<SMeshRenderVertex> mv;
+        auto& mv = m_scratchQuad;
+        mv.clear();
         mv.reserve(6);
         const double hw = box.w * 0.5, hh = box.h * 0.5;
         pushQuad(mv, ext,
@@ -765,7 +772,8 @@ bool CManager::dragFxRender(CRenderContext& ctx, SState& s, const PHLWINDOW& /*w
                 const double sy = std::clamp(-s.velY * 0.032, -42.0, 42.0) + 14.0 * env;
                 const double hw = box.w * 0.5 + 24.0 * env;
                 const double hh = box.h * 0.5 + 24.0 * env;
-                std::vector<SMeshRenderVertex> sv;
+                auto& sv = m_scratchQuad;
+                sv.clear();
                 sv.reserve(6);
                 pushQuad(sv, ext,
                          proj.at(-hw + sx, -hh + sy, -30.0), proj.at(hw + sx, -hh + sy, -30.0),
@@ -777,14 +785,16 @@ bool CManager::dragFxRender(CRenderContext& ctx, SState& s, const PHLWINDOW& /*w
             drawWindowFlat();
             // Subtle 7px cylindrical glass bevel around the border (no doubled text)
             if (env > 0.02) {
-                std::vector<SMeshRenderVertex> bv;
+                auto& bv = m_scratchV1;
+                bv.clear();
                 bv.reserve(24);
                 pushBorderRing(bv, proj, ext, box, inBox, texSz, scale, 7.0, 1.8 * env);
                 drawMesh(tex, bv, (float)(0.75 * env * alpha));
 
                 // Luminous edge highlight along the glass bevel
                 if (const auto fil = dragRampTex(3)) {
-                    std::vector<SMeshRenderVertex> rim;
+                    auto& rim = m_scratchV1;
+                    rim.clear();
                     rim.reserve(24);
                     pushBorderRing(rim, proj, ext, box, inBox, texSz, scale, 3.0, 0.0, {}, 0.0, true);
                     drawMesh(fil, rim, (float)(0.48 * env * alpha));
@@ -800,7 +810,8 @@ bool CManager::dragFxRender(CRenderContext& ctx, SState& s, const PHLWINDOW& /*w
                     const double norm = ((lx / std::max(1.0, box.w)) * 0.65 + (ly / std::max(1.0, box.h)) * 0.45) + 0.5;
                     return std::clamp(0.5 + (norm - phase) * 1.45, 0.0, 1.0);
                 };
-                std::vector<SMeshRenderVertex> gv;
+                auto& gv = m_scratchQuad;
+                gv.clear();
                 gv.reserve(6);
                 pushQuad(gv, ext,
                          proj.at(-hw, -hh), proj.at(hw, -hh), proj.at(hw, hh), proj.at(-hw, hh),
@@ -814,7 +825,8 @@ bool CManager::dragFxRender(CRenderContext& ctx, SState& s, const PHLWINDOW& /*w
                 const float  ra  = (float)((1.0 - t) * (1.0 - t) * 0.72 * alpha);
                 if (const auto fil = dragRampTex(3); fil && ra > 0.01F) {
                     CBox bigBox{box.x - exp, box.y - exp, box.w + 2 * exp, box.h + 2 * exp};
-                    std::vector<SMeshRenderVertex> rv;
+                    auto& rv = m_scratchV1;
+                    rv.clear();
                     rv.reserve(24);
                     pushBorderRing(rv, proj, ext, bigBox, inBox, texSz, scale, 3.5, 0.0, {}, 0.0, true);
                     drawMesh(fil, rv, ra);
@@ -917,7 +929,10 @@ bool CManager::dragFxRender(CRenderContext& ctx, SState& s, const PHLWINDOW& /*w
                 }
             }
 
-            std::vector<SMeshRenderVertex> winV, litV;
+            auto& winV = m_scratchV1;
+            auto& litV = m_scratchV2;
+            winV.clear();
+            litV.clear();
             winV.reserve(GW * GH * 6);
             litV.reserve(GW * GH * 6);
             auto emitTri = [&](const GVert& g) {
@@ -943,7 +958,8 @@ bool CManager::dragFxRender(CRenderContext& ctx, SState& s, const PHLWINDOW& /*w
             }
             // Ground shadow
             if (const auto sh = dragRampTex(4); sh && d.grabA > 0.02) {
-                std::vector<SMeshRenderVertex> gsh;
+                auto& gsh = m_scratchQuad;
+                gsh.clear();
                 gsh.reserve(6);
                 const double hw = box.w * 0.5 + 20.0, hh = box.h * 0.5 + 20.0;
                 pushQuad(gsh, ext,
@@ -986,8 +1002,13 @@ bool CManager::dragFxRender(CRenderContext& ctx, SState& s, const PHLWINDOW& /*w
                 zPos[i] -= zAvg;
             }
 
-            std::vector<SMeshRenderVertex> winV, litV, hingeV;
-            constexpr int                  SU = 3, SV = 6;
+            auto&         winV   = m_scratchV1;
+            auto&         litV   = m_scratchV2;
+            auto&         hingeV = m_scratchV3;
+            constexpr int SU = 3, SV = 6;
+            winV.clear();
+            litV.clear();
+            hingeV.clear();
             winV.reserve(N * SU * SV * 6);
             litV.reserve(N * SU * SV * 6);
             hingeV.reserve(3 * 6);
@@ -1072,7 +1093,8 @@ bool CManager::dragFxRender(CRenderContext& ctx, SState& s, const PHLWINDOW& /*w
                 ep.scale *= 0.96 + 0.007 * i;
                 ep.z -= (6 - i) * 7.0;
                 const SProjector eproj(ep, cam);
-                std::vector<SMeshRenderVertex> ev;
+                auto& ev = m_scratchV1;
+                ev.clear();
                 ev.reserve(24);
                 pushBorderRing(ev, eproj, ext, box, inBox, texSz, scale, 15.0, 0.0, {ox, oy});
                 const float ea = (float)((0.12 + 0.085 * i) * (1.0 - ease * 0.85) * alpha);
@@ -1088,7 +1110,8 @@ bool CManager::dragFxRender(CRenderContext& ctx, SState& s, const PHLWINDOW& /*w
                 flash = (1.0 - (d.releaseT - 0.18) / 0.18) * 0.85;
             if (flash > 0.02) {
                 if (const auto fil = dragRampTex(3)) {
-                    std::vector<SMeshRenderVertex> fv;
+                    auto& fv = m_scratchV1;
+                    fv.clear();
                     fv.reserve(24);
                     pushBorderRing(fv, proj, ext, box, inBox, texSz, scale, 4.5, 0.0, {}, 1.0, true);
                     drawMesh(fil, fv, (float)(flash * alpha));
@@ -1169,7 +1192,8 @@ bool CManager::dragFxRender(CRenderContext& ctx, SState& s, const PHLWINDOW& /*w
                     wv.v     = (float)(vBase + vRef * vStep);
                 }
             }
-            std::vector<SMeshRenderVertex> winV;
+            auto& winV = m_scratchV1;
+            winV.clear();
             winV.reserve(G * G * 6);
             for (int iy = 0; iy < G; ++iy) {
                 for (int ix = 0; ix < G; ++ix) {
@@ -1186,17 +1210,22 @@ bool CManager::dragFxRender(CRenderContext& ctx, SState& s, const PHLWINDOW& /*w
                     if (ra < 0.01F)
                         return;
                     constexpr int SEG = 28;
-                    std::vector<SMeshRenderVertex> rv;
+                    auto&         rv  = m_scratchV2;
+                    rv.clear();
                     rv.reserve(SEG * 6);
+                    const double r0 = std::max(2.0, rad - thick), r1 = rad + thick;
+                    double       c0 = 1.0, s0 = 0.0;
                     for (int i = 0; i < SEG; ++i) {
-                        const double a0 = (double)i / SEG * 2.0 * M_PI;
                         const double a1 = (double)(i + 1) / SEG * 2.0 * M_PI;
-                        const double r0 = std::max(2.0, rad - thick), r1 = rad + thick;
-                        const Vec2   p0 = proj.at(ctr.x + std::cos(a0) * r0, ctr.y + std::sin(a0) * r0, 2.0);
-                        const Vec2   p1 = proj.at(ctr.x + std::cos(a0) * r1, ctr.y + std::sin(a0) * r1, 2.0);
-                        const Vec2   p2 = proj.at(ctr.x + std::cos(a1) * r1, ctr.y + std::sin(a1) * r1, 2.0);
-                        const Vec2   p3 = proj.at(ctr.x + std::cos(a1) * r0, ctr.y + std::sin(a1) * r0, 2.0);
+                        const double c1 = (i + 1 == SEG) ? 1.0 : std::cos(a1);
+                        const double s1 = (i + 1 == SEG) ? 0.0 : std::sin(a1);
+                        const Vec2   p0 = proj.at(ctr.x + c0 * r0, ctr.y + s0 * r0, 2.0);
+                        const Vec2   p1 = proj.at(ctr.x + c0 * r1, ctr.y + s0 * r1, 2.0);
+                        const Vec2   p2 = proj.at(ctr.x + c1 * r1, ctr.y + s1 * r1, 2.0);
+                        const Vec2   p3 = proj.at(ctr.x + c1 * r0, ctr.y + s1 * r0, 2.0);
                         pushQuad(rv, ext, p0, p1, p2, p3, {0.0, 0.5}, {1.0, 0.5}, {1.0, 0.5}, {0.0, 0.5});
+                        c0 = c1;
+                        s0 = s1;
                     }
                     drawMesh(fil, rv, ra);
                 };
@@ -1204,7 +1233,8 @@ bool CManager::dragFxRender(CRenderContext& ctx, SState& s, const PHLWINDOW& /*w
                     // Subtle dark shadow inside fingertip depression + glowing liquid meniscus ring
                     if (const auto sh = dragRampTex(4)) {
                         const Vec2 c = d.emulPts[0];
-                        std::vector<SMeshRenderVertex> dv;
+                        auto& dv = m_scratchQuad;
+                        dv.clear();
                         dv.reserve(6);
                         pushQuad(dv, ext,
                                  proj.at(c.x - 48, c.y - 48, 1), proj.at(c.x + 48, c.y - 48, 1),
@@ -1218,7 +1248,8 @@ bool CManager::dragFxRender(CRenderContext& ctx, SState& s, const PHLWINDOW& /*w
                             const double wf = (1.0 - (double)k / SState::SDragFx::EMUL_N) * d.emulDent;
                             const double rr = 14.0 + 18.0 * wf;
                             const Vec2   c  = d.emulPts[k];
-                            std::vector<SMeshRenderVertex> bv;
+                            auto& bv = m_scratchQuad;
+                            bv.clear();
                             bv.reserve(6);
                             pushQuad(bv, ext,
                                      proj.at(c.x - rr, c.y - rr, 1.5), proj.at(c.x + rr, c.y - rr, 1.5),
@@ -1261,7 +1292,8 @@ bool CManager::dragFxRender(CRenderContext& ctx, SState& s, const PHLWINDOW& /*w
                 const SProjector lproj(lp, cam);
                 const double     hw = box.w * 0.5, hh = box.h * 0.5;
                 // Crisp translucent tinted slab fill
-                std::vector<SMeshRenderVertex> lv;
+                auto& lv = m_scratchQuad;
+                lv.clear();
                 lv.reserve(6);
                 pushQuad(lv, ext,
                          lproj.at(-hw + ox, -hh + oy), lproj.at(hw + ox, -hh + oy),
@@ -1270,7 +1302,8 @@ bool CManager::dragFxRender(CRenderContext& ctx, SState& s, const PHLWINDOW& /*w
                 drawMesh(L.backLayer ? fill2 : fill1, lv, (float)(L.fillOp * keep * alpha));
                 // Vector-sharp 3px illuminated edge border
                 if (rim) {
-                    std::vector<SMeshRenderVertex> rv;
+                    auto& rv = m_scratchV1;
+                    rv.clear();
                     rv.reserve(24);
                     pushBorderRing(rv, lproj, ext, box, inBox, texSz, scale, 3.2, 0.0, {ox, oy}, 0.5, true);
                     drawMesh(rim, rv, (float)(L.rimOp * keep * alpha));
@@ -1303,7 +1336,8 @@ bool CManager::dragFxRender(CRenderContext& ctx, SState& s, const PHLWINDOW& /*w
             if (const auto sh = dragRampTex(4); sh && p > 0.02) {
                 const double hw = box.w * 0.5 + 16.0 * p, hh = box.h * 0.5 + 16.0 * p;
                 const double sx = -ax * 22.0 * p, sy = -ay * 22.0 * p + 12.0 * p;
-                std::vector<SMeshRenderVertex> sv;
+                auto& sv = m_scratchQuad;
+                sv.clear();
                 sv.reserve(6);
                 pushQuad(sv, ext,
                          proj.at(-hw + sx, -hh + sy, -26), proj.at(hw + sx, -hh + sy, -26),
@@ -1344,7 +1378,10 @@ bool CManager::dragFxRender(CRenderContext& ctx, SState& s, const PHLWINDOW& /*w
                     sp.v     = 0.5F;
                 }
             }
-            std::vector<SMeshRenderVertex> winV, specV;
+            auto& winV  = m_scratchV1;
+            auto& specV = m_scratchV2;
+            winV.clear();
+            specV.clear();
             winV.reserve(GW * GH * 6);
             specV.reserve(GW * GH * 6);
             for (int iy = 0; iy < GH; ++iy) {
@@ -1368,7 +1405,8 @@ bool CManager::dragFxRender(CRenderContext& ctx, SState& s, const PHLWINDOW& /*w
             // Soft lift shadow
             if (const auto sh = dragRampTex(4); sh && d.grabA > 0.02) {
                 const double hw = box.w * 0.5 + 18.0, hh = box.h * 0.5 + 18.0;
-                std::vector<SMeshRenderVertex> sv;
+                auto& sv = m_scratchQuad;
+                sv.clear();
                 sv.reserve(6);
                 pushQuad(sv, ext,
                          proj.at(-hw, -hh + 14, -22), proj.at(hw, -hh + 14, -22),
@@ -1383,7 +1421,10 @@ bool CManager::dragFxRender(CRenderContext& ctx, SState& s, const PHLWINDOW& /*w
             if (const auto fil = dragRampTex(3)) {
                 const double retStart = s.dragging ? 0.0 : std::clamp(d.releaseT / 0.22, 0.0, 1.0);
                 if (retStart < 0.99) {
-                    std::vector<SMeshRenderVertex> lv, rv;
+                    auto& lv = m_scratchV1;
+                    auto& rv = m_scratchV2;
+                    lv.clear();
+                    rv.clear();
                     lv.reserve(48);
                     rv.reserve(48);
                     pushRibbon(lv, ext, proj, d.thrL, 4.2 + 1.8 * d.thrTensL, 2.0, retStart, 1.0);
@@ -1396,7 +1437,8 @@ bool CManager::dragFxRender(CRenderContext& ctx, SState& s, const PHLWINDOW& /*w
                     if (const auto dot = dragRampTex(5)) {
                         auto bead = [&](Vec2 lp, double rad, float ba) {
                             const Vec2 p = proj.at(lp.x, lp.y, 2.5);
-                            std::vector<SMeshRenderVertex> bv;
+                            auto& bv = m_scratchQuad;
+                            bv.clear();
                             bv.reserve(6);
                             pushQuad(bv, ext,
                                      {p.x - rad, p.y - rad}, {p.x + rad, p.y - rad},

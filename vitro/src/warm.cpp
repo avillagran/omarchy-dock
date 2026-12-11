@@ -60,7 +60,9 @@ SP<Render::IFramebuffer> CManager::takeOutFb(int reqW, int reqH, int* gotW, int*
         }
     }
     const int64_t reqArea = (int64_t)reqW * reqH;
-    const int64_t maxArea = reqArea + reqArea / 4; // reuse idle FBO only within 1.25x area so fill-rate stays tight
+    // Adjacent ladder steps are ~1.6x in area; allow 2.25x so shrinking/growing windows reuse idle FBOs
+    // instead of paying multi-ms DRM ioctl allocations mid-animation.
+    const int64_t maxArea = reqArea * 2 + reqArea / 4;
     SOutBuf*      best    = nullptr;
     int           bestW = 0, bestH = 0;
     int64_t       bestArea = INT64_MAX;
@@ -179,6 +181,7 @@ void CManager::warmShutdown() {
         m_warmTimer.reset();
     }
     warmSweep(true);
+    m_scrimTex.reset();
     m_dragRamps.fill(nullptr);
 }
 
@@ -207,6 +210,32 @@ void CManager::ovWarmText() {
     }
     // Pre-warm the active glow/spotlight textures so the very first hover has zero Cairo/erfc spike.
     const auto& st = m_fxOv.cur;
+    if (st.mask & fxBit(FX_GLOW)) {
+        hlGlowTex(st.glow * S, 4.0 * S, st, 0, 1.0);
+        hlGlowTex(st.glow * S, 4.0 * S, st, 4, 1.0);
+        hlGlowTex(st.glow * S, 6.0 * S, st, 0, 1.0);
+        hlGlowTex(st.glow * S, 6.0 * S, st, 4, 1.0);
+    }
+    if (st.mask & fxBit(FX_SPOTLIGHT)) {
+        hlGlowTex(std::max(140.0 * S, st.glow * 6.0 * S), 6.0 * S, st, 0, 0.52);
+        hlGlowTex(std::max(140.0 * S, st.glow * 6.0 * S), 6.0 * S, st, 4, 0.52);
+    }
+}
+
+// Pre-warm static Switcher UI & highlight textures before its first render pass so Frame 1 never stalls on Cairo builds.
+void CManager::swWarmUi() {
+    const auto mon = sw.mon.lock();
+    if (!mon)
+        return;
+    const double S = mon->m_scale;
+    if (!m_scrimTex || !m_scrimTex->ok())
+        m_scrimTex = uiScrim(mon->m_pixelSize.x, mon->m_pixelSize.y);
+    dragRampTex(4); // drop shadow quad
+    if (swPanelOn())
+        uiPanelBtn(S, false);
+    if (m_opt.close)
+        uiClose(false, S);
+    const auto& st = m_fxSw.cur;
     if (st.mask & fxBit(FX_GLOW)) {
         hlGlowTex(st.glow * S, 6.0 * S, st, 0, 1.0);
         hlGlowTex(st.glow * S, 6.0 * S, st, 4, 1.0);

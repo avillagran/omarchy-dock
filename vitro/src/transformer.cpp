@@ -172,17 +172,22 @@ namespace {
             return ext && std::string_view(ext).contains("GL_EXT_texture_filter_anisotropic");
         }();
 
-        GLint prev = 0;
+        static bool tested = false;
+        GLint       prev   = 0;
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev);
-        while (glGetError() != GL_NO_ERROR) {}
+        if (!tested)
+            while (glGetError() != GL_NO_ERROR) {}
 
         glBindTexture(GL_TEXTURE_2D, tex->m_texID);
         glGenerateMipmap(GL_TEXTURE_2D);
-        const bool failed = glGetError() != GL_NO_ERROR;
+        bool failed = false;
+        if (!tested) {
+            failed = glGetError() != GL_NO_ERROR;
+            tested = true;
+        }
         if (!failed && HAS_ANISO)
             glTexParameterf(GL_TEXTURE_2D, 0x84FE /* GL_TEXTURE_MAX_ANISOTROPY_EXT */, 8.F);
         glBindTexture(GL_TEXTURE_2D, prev);
-        while (glGetError() != GL_NO_ERROR) {}
 
         if (failed) {
             broken = true;
@@ -473,8 +478,10 @@ SWindowTransformBuffer CVitroBase::transform(CRenderContext& ctx, const SWindowT
     const int  GRID      = useDragFx ? 1 : meshCells(pose, cam, box.w, box.h, MAX_GRID);
 
     std::array<SMeshRenderVertex, (MAX_GRID + 1) * (MAX_GRID + 1)> gridV;
-    std::vector<SMeshRenderVertex>                                 verts;
-    std::vector<SMeshRenderVertex>                                 solidVerts;
+    auto&                                                          verts      = g_manager->m_scratchV1;
+    auto&                                                          solidVerts = g_manager->m_scratchV2;
+    verts.clear();
+    solidVerts.clear();
 
     if (!useDragFx) {
         // Precompute trig once and evaluate each (GRID+1)^2 mesh corner once instead of 6x per triangle.
@@ -557,7 +564,8 @@ SWindowTransformBuffer CVitroBase::transform(CRenderContext& ctx, const SWindowT
         auto quadTex = [&](const SP<ITexture>& t, double x, double y, double w, double h, double a, bool solid = true) {
             if (!t || a < 0.003 || w <= 0 || h <= 0)
                 return;
-            std::vector<SMeshRenderVertex> v;
+            auto& v = g_manager->m_scratchQuad;
+            v.clear();
             v.reserve(6);
             auto V = [&](double px, double py, float u, float vv) {
                 SMeshRenderVertex o;
@@ -582,9 +590,9 @@ SWindowTransformBuffer CVitroBase::transform(CRenderContext& ctx, const SWindowT
             const auto black = g_manager->boxSolid(CHyprColor(0, 0, 0, 1));
             const double qw = q.maxX - q.minX, qh = q.maxY - q.minY;
             const double peekA = ev.mix * ev.pf; // a card going back to its window sheds the peek's trimmings
-            if (peekA > 0.01) { // a soft shadow all round, a little lower
-                for (int i = 6; i >= 1; --i)
-                    quadTex(black, q.minX - i * 2, q.minY - i * 2 + 3, qw + i * 4, qh + i * 4, 0.045 * peekA * A);
+            if (peekA > 0.01) { // single feathered shadow quad instead of 6 stacked overdraw passes
+                if (const auto sh = g_manager->dragRampTex(4); sh && sh->ok())
+                    quadTex(sh, q.minX - 18, q.minY - 15, qw + 36, qh + 36, 0.72 * peekA * A, false);
             }
             const auto& sl = s->boxSlot;
             if (ev.fog > 0.003 && sl.style == EBoxStyle::Slats && !sl.pip) { // a thin shadow under the slat, kept inside the gap
@@ -625,7 +633,7 @@ SWindowTransformBuffer CVitroBase::transform(CRenderContext& ctx, const SWindowT
                 const auto&  hl  = g_manager->m_fxSw.cur;
                 const auto   acc = g_manager->boxSolid(CHyprColor(hl.r, hl.g, hl.b, 1.0));
                 const double a   = 0.9 * peekA * A;
-                if (optStr("box_peek_frame") != "none") {
+                if (g_manager->m_opt.boxPeekFrame) {
                     quadTex(acc, q.minX, q.minY, qw, 1, a);
                     quadTex(acc, q.minX, q.maxY - 1, qw, 1, a);
                     quadTex(acc, q.minX, q.minY, 1, qh, a);
@@ -710,7 +718,8 @@ void CManager::captureSnap(CRenderContext& ctx, SState& s, const SP<ITexture>& t
         GL::g_pHyprOpenGL->scissor(ctx, CBox{});
         g_pHyprRenderer->draw(ctx, CClearPassElement::SClearData{CHyprColor(0, 0, 0, 0)});
 
-        std::vector<SMeshRenderVertex> v;
+        auto& v = m_scratchQuad;
+        v.clear();
         v.reserve(6);
         auto V = [&](double u, double w) {
             SMeshRenderVertex o;
@@ -731,14 +740,19 @@ void CManager::captureSnap(CRenderContext& ctx, SState& s, const SP<ITexture>& t
     // a mip chain, kept: the snapshot is drawn much smaller than it is
     if (const auto st = s.snap->getTexture()) {
         static bool noMips = false;
+        static bool tested = false;
         if (!noMips) {
             const prof::SStageScope mipScope(prof::ST_MIPS);
             GLint prev = 0;
             glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev);
-            while (glGetError() != GL_NO_ERROR) {}
+            if (!tested)
+                while (glGetError() != GL_NO_ERROR) {}
             glBindTexture(GL_TEXTURE_2D, st->m_texID);
             glGenerateMipmap(GL_TEXTURE_2D);
-            noMips = glGetError() != GL_NO_ERROR;
+            if (!tested) {
+                noMips = glGetError() != GL_NO_ERROR;
+                tested = true;
+            }
             glBindTexture(GL_TEXTURE_2D, prev);
             if (!noMips) {
                 st->minFilter = GL_LINEAR_MIPMAP_LINEAR;
@@ -807,7 +821,7 @@ void CManager::drawSnaps(CRenderContext& ctx) {
         const int        stride = GRID + 1;
         const double     invG   = 1.0 / GRID, invEw = 1.0 / EXT.w, invEh = 1.0 / EXT.h;
         std::array<SMeshRenderVertex, (MAX_GRID + 1) * (MAX_GRID + 1)> snapGrid;
-        std::vector<SMeshRenderVertex>                                 verts;
+        auto&                                                          verts = m_scratchV1;
         for (int iy = 0; iy <= GRID; ++iy) {
             const double v  = iy * invG;
             const double ly = (v - 0.5) * it.box.h;

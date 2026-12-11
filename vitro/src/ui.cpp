@@ -617,10 +617,11 @@ SP<Render::ITexture> CManager::uiCaption(const std::string& text, double s) {
 // ---------------------------------------------------------------------------------------------
 // The carousel switcher: the scrim, the tags, captions, thumbnail labels, the placard and the home outline.
 
-// The dark layer between the desktop and the switcher: rgb(5,7,11), 0.62 in the middle, 0.80 in the corners. It is
-// a smooth gradient, so one texture at a quarter of the monitor's pixels is stretched over the whole screen.
+// The dark layer between the desktop and the switcher: rgb(5,7,11), 0.62 in the middle, 0.80 in the corners.
+// It is a smooth 3-stop radial vignette, so 128x96 linearly filtered on the GPU is visually identical to
+// a quarter-res HiDPI surface while cutting CPU rasterization ~40x.
 SP<Render::ITexture> CManager::uiScrim(double w, double h) {
-    const int tw = std::max(8, (int)std::ceil(w / 4)), th = std::max(8, (int)std::ceil(h / 4));
+    const int tw = 128, th = std::clamp((int)std::lround(128.0 * std::max(1.0, h) / std::max(1.0, w)), 48, 128);
     auto*     surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, tw, th);
     auto*     cr   = cairo_create(surf);
     // an ellipse that follows the screen's shape: radius 1 is a corner, a side's middle is at 0.71

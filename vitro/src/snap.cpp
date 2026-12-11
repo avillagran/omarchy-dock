@@ -373,8 +373,8 @@ void CManager::snapTrack(const PHLWINDOW& hand, bool draggingTiled) {
     const double waT  = wa.y + go.top;
     const double waB  = wa.y + wa.h - go.bottom;
 
-    const double snapDist   = std::clamp(optNum("snap_distance"), 6.0, 48.0);
-    const double pushThresh = std::clamp(optNum("snap_push"), 14.0, 96.0);
+    const double snapDist   = m_opt.snapDist;
+    const double pushThresh = m_opt.snapPush;
 
     // ---- Stage 1: Magnetic snapping to screen edges and sibling floating windows
     double sx = rawX, sy = rawY;

@@ -6,6 +6,7 @@
 #include <hyprland/src/desktop/DesktopTypes.hpp>
 #include <hyprland/src/render/Texture.hpp>
 #include <hyprland/src/render/Framebuffer.hpp>
+#include <hyprland/src/helpers/DeformableMesh.hpp>
 #include <hyprland/src/managers/eventLoop/EventLoopTimer.hpp>
 #include <hyprland/src/config/values/types/BoolValue.hpp>
 #include <hyprland/src/config/values/types/IntValue.hpp>
@@ -330,7 +331,8 @@ namespace vitro {
         CHyprSignalListener      snapListener;
         Vec2                     snapBox;       // the window box (logical) the snapshot was taken at
         uint64_t                 snapFrame = 0;  // the frame it was last captured in (the matte pass of a blurred window comes second)
-        bool                     noBlurSet = false; // our noBlur override is on the window
+        bool                     noBlurSet   = false; // our noBlur override is on the window
+        bool                     noShadowSet = false; // our noShadow override is on the window
 
         // desktop widget
         bool         widget       = false;
@@ -1123,16 +1125,20 @@ namespace vitro {
         // whichever idle buffer it hands out, and the canvas size changes with every window and every frame, so one frame in
         // fifteen reallocated several of them.
         struct SOptCache {
-            bool badges       = true;
-            bool captions     = true;
-            bool hints        = true;
-            bool strip        = true;
-            bool close        = true;
-            bool ovTitles     = true;
-            bool ovWorkspaces = true;
-            bool swWorkspaces   = true;
-            bool floatFocusAnim = true;
-            int  dragEffect     = 1; // 0=off, 1=tilt, 2=glass, 3=cloth, 4=accordion, 5=echoes, 6=emulsion, 7=deck, 8=peel, 9=threads
+            bool   badges         = true;
+            bool   captions       = true;
+            bool   hints          = true;
+            bool   strip          = true;
+            bool   close          = true;
+            bool   ovTitles       = true;
+            bool   ovWorkspaces   = true;
+            bool   swWorkspaces   = true;
+            bool   floatFocusAnim = true;
+            bool   boxPeekFrame   = true;
+            int    dragEffect     = 1; // 0=off, 1=tilt, 2=glass, 3=cloth, 4=accordion, 5=echoes, 6=emulsion, 7=deck, 8=peel, 9=threads
+            double dragTiltMax    = 14.0;
+            double snapDist       = 18.0;
+            double snapPush       = 32.0;
         } m_opt;
         void          refreshOptCache();
 
@@ -1160,7 +1166,10 @@ namespace vitro {
         };
         std::map<std::pair<int, int>, std::vector<SOutBuf>> m_outPool;
         SP<Render::IFramebuffer>                            m_emptyFb; // persistent 1x1 transparent FB for swallowed draws
+        SP<Render::ITexture>                                m_scrimTex; // persistent switcher vignette texture (reused across opens)
         SP<CEventLoopTimer>                                 m_warmTimer;
+        std::vector<void*>                                  m_tickKeys; // reusable scratch key list for tick()
+        std::vector<SMeshRenderVertex>                      m_scratchV1, m_scratchV2, m_scratchV3, m_scratchQuad; // reusable zero-alloc mesh buffers
         SP<Render::IFramebuffer>  takeOutFb(int reqW, int reqH, int* gotW = nullptr, int* gotH = nullptr);
         SP<Render::IFramebuffer>  takeEmptyFb(Render::CRenderContext& ctx);
         void          warmArm();   // the view closed: a slow timer frees the buffers once they have been idle for `keep_warm` seconds
@@ -1197,6 +1206,7 @@ namespace vitro {
         void          layerHideTick(const Clock::time_point& now, bool& moving);
         void          layerHideRelease();
         void          ovWarmText(); // the labels the view will draw, rendered before the first frame
+        void          swWarmUi();   // static switcher UI & highlight textures, rendered before the first frame
       private:
 
         std::map<void*, UP<SState>> m_states;

@@ -380,7 +380,7 @@ void CManager::swRelease(void* key, bool deferBlur) {
     s->swOrigFog = s->penA = s->penW = 0;
     s->swSlide   = 0;
     m_blurDirty  = true;
-    if (!deferBlur && s->noBlurSet)
+    if (!deferBlur && (s->noBlurSet || s->noShadowSet))
         syncBlur();
     const auto w = s->window.lock();
     if (s->settled())
@@ -430,6 +430,7 @@ void CManager::swShow() {
     sw.visual  = true;
     sw.dim.v   = 0;
     sw.blurOff = true;
+    swWarmUi();
     if (sw.style) {
         carShow();
         m_blurDirty = true;
@@ -989,25 +990,22 @@ void CManager::swDrawSounding(Render::CRenderContext& ctx) {
         const double round = w->presentation().rounding() * S;
         const CBox   qb    = px(CBox{q.minX, q.minY, q.maxX - q.minX, q.maxY - q.minY});
 
-        // a deeper shadow under the lifted or summoned window: stacked translucent rounded rects
+        // Drop shadow under lifted/summoned window: single feathered rounded-box pass instead of 6 stacked rects.
         const double shade = std::clamp(s.swShade, 0.0, 1.0) * alpha;
         if (shade > 0.01) {
-            const CBox wide = CBox{qb}.expand(50 * S);
-            queue(
-                ctx,
-                [qb, wide, shade, round, S](Render::CRenderContext& c) {
-                    Render::GL::g_pHyprOpenGL->scissor(c, wide);
-                    const int    layers = 6;
-                    const double step   = 5.0 * S;
-                    for (int i = layers; i >= 1; --i) {
-                        CBox l = qb;
-                        l.expand(i * step);
-                        l.y += 7 * S;
-                        const double la = shade * 0.068 * (1.0 - (i - 1.0) / layers);
-                        Render::GL::g_pHyprOpenGL->renderRect(c, l, CHyprColor(0.0, 0.01, 0.05, la), {.round = (int)(round + i * step)});
-                    }
-                },
-                wide);
+            if (const auto shTex = dragRampTex(4); shTex && shTex->ok()) {
+                const double padX = std::clamp(qb.w * 0.14, 24.0 * S, 64.0 * S);
+                const double padY = std::clamp(qb.h * 0.14, 24.0 * S, 64.0 * S);
+                const CBox   sb{qb.x - padX, qb.y - padY + 8.0 * S, qb.w + 2.0 * padX, qb.h + 2.0 * padY};
+                const float  sa = (float)std::clamp(shade * 0.85, 0.0, 1.0);
+                queue(
+                    ctx,
+                    [shTex, sb, sa](Render::CRenderContext& c) {
+                        Render::GL::g_pHyprOpenGL->scissor(c, sb);
+                        Render::GL::g_pHyprOpenGL->renderTexture(c, shTex, sb, {.a = sa});
+                    },
+                    sb);
+            }
         }
 
         const bool fxSel = key == sw.cand && !s.swLeaving && !sw.leaving;
