@@ -24,9 +24,10 @@ namespace {
     constexpr int SWEEP_MS = 5000;
 }
 
-SP<Render::IFramebuffer> CManager::takeSnapFb(int w, int h) {
+SP<Render::IFramebuffer> CManager::takeSnapFb(int w, int h, DRMFormat format) {
+    const DRMFormat fmt = alphaFormatFor(format);
     for (auto it = m_snapSpare.begin(); it != m_snapSpare.end(); ++it) {
-        if (it->fb && it->fb->isAllocated() && (int)it->fb->m_size.x == w && (int)it->fb->m_size.y == h) {
+        if (it->fb && it->fb->isAllocated() && (int)it->fb->m_size.x == w && (int)it->fb->m_size.y == h && it->fb->m_drmFormat == fmt) {
             auto fb = it->fb;
             m_snapSpare.erase(it);
             return fb;
@@ -45,15 +46,17 @@ void CManager::forgetSnap(void* key) {
     m_snapCache.erase(key);
 }
 
-// An output buffer that fits (reqW, reqH) and nothing holds.
-// Prefers an exact bucket match, then reuses the smallest idle buffer within 2x area
-// to avoid mid-animation DRM ioctl allocations as windows shrink/grow through size tiers.
-SP<Render::IFramebuffer> CManager::takeOutFb(int reqW, int reqH, int* gotW, int* gotH) {
-    auto& exact = m_outPool[{reqW, reqH}];
+// An output buffer that fits (reqW, reqH) in `format` and nothing holds.
+// Keyed by (w, h, format) so SDR (ARGB8888) and HDR (FP16 / 10-bit) FBOs are never mixed across
+// monitors or mode switches, and always tagged with `desc` so Hyprland passes HDR through losslessly.
+SP<Render::IFramebuffer> CManager::takeOutFb(int reqW, int reqH, DRMFormat format, NColorManagement::PImageDescription desc, int* gotW, int* gotH) {
+    const DRMFormat fmt   = alphaFormatFor(format);
+    auto&           exact = m_outPool[{reqW, reqH, fmt}];
     for (auto& b : exact) {
         if (b.frame != m_frameNo && b.fb.strongRef() == 1) {
             b.frame = m_frameNo;
             b.used  = Clock::now();
+            b.fb->setImageDescription(desc);
             if (gotW) *gotW = reqW;
             if (gotH) *gotH = reqH;
             return b.fb;
@@ -66,17 +69,17 @@ SP<Render::IFramebuffer> CManager::takeOutFb(int reqW, int reqH, int* gotW, int*
     SOutBuf*      best    = nullptr;
     int           bestW = 0, bestH = 0;
     int64_t       bestArea = INT64_MAX;
-    for (auto& [sz, list] : m_outPool) {
-        if (sz.first < reqW || sz.second < reqH)
+    for (auto& [key, list] : m_outPool) {
+        if (key.format != fmt || key.w < reqW || key.h < reqH)
             continue;
-        const int64_t area = (int64_t)sz.first * sz.second;
+        const int64_t area = (int64_t)key.w * key.h;
         if (area > maxArea || area >= bestArea)
             continue;
         for (auto& b : list) {
             if (b.frame != m_frameNo && b.fb.strongRef() == 1) {
                 best     = &b;
-                bestW    = sz.first;
-                bestH    = sz.second;
+                bestW    = key.w;
+                bestH    = key.h;
                 bestArea = area;
                 break;
             }
@@ -85,19 +88,21 @@ SP<Render::IFramebuffer> CManager::takeOutFb(int reqW, int reqH, int* gotW, int*
     if (best) {
         best->frame = m_frameNo;
         best->used  = Clock::now();
+        best->fb->setImageDescription(desc);
         if (gotW) *gotW = bestW;
         if (gotH) *gotH = bestH;
         return best->fb;
     }
     auto fb = g_pHyprRenderer->createFB("vitro-out");
-    if (!fb || !fb->alloc(reqW, reqH))
+    if (!fb || !fb->alloc(reqW, reqH, fmt))
         return nullptr;
+    fb->setImageDescription(desc);
     if (static const bool TRACE = getenv("VITRO_TRACE") != nullptr; TRACE) {
         char        line[200];
         std::string refs;
         for (auto& b : exact)
             refs += std::to_string(b.fb.strongRef()) + (b.frame == m_frameNo ? "* " : " ");
-        snprintf(line, sizeof line, "[vitro-trace] new out buffer %dx%d (frame %lu, existing refs: %s)\n", reqW, reqH, (unsigned long)m_frameNo, refs.c_str());
+        snprintf(line, sizeof line, "[vitro-trace] new out buffer %dx%d fmt=0x%x (frame %lu, existing refs: %s)\n", reqW, reqH, (unsigned)fmt, (unsigned long)m_frameNo, refs.c_str());
         prof::writeLine(line);
     }
     exact.push_back({fb, m_frameNo, Clock::now()});
@@ -106,14 +111,18 @@ SP<Render::IFramebuffer> CManager::takeOutFb(int reqW, int reqH, int* gotW, int*
     return fb;
 }
 
-// Persistent 1x1 transparent framebuffer for swallowed window draws: avoids grabbing and shrinking a shared Hyprland
-// work buffer (and re-clearing it) on every swallowed window every frame.
-SP<Render::IFramebuffer> CManager::takeEmptyFb(Render::CRenderContext& ctx) {
-    if (m_emptyFb && m_emptyFb->isAllocated() && m_emptyFb->getTexture())
-        return m_emptyFb;
+// Persistent 1x1 transparent framebuffer per DRM format for swallowed window draws: avoids grabbing and shrinking a
+// shared Hyprland work buffer (and re-clearing it) on every swallowed window every frame, while matching HDR CM.
+SP<Render::IFramebuffer> CManager::takeEmptyFb(Render::CRenderContext& ctx, DRMFormat format, NColorManagement::PImageDescription desc) {
+    const DRMFormat fmt = alphaFormatFor(format);
+    if (const auto it = m_emptyFbs.find(fmt); it != m_emptyFbs.end() && it->second && it->second->isAllocated() && it->second->getTexture()) {
+        it->second->setImageDescription(desc);
+        return it->second;
+    }
     auto fb = g_pHyprRenderer->createFB("vitro-empty");
-    if (!fb || !fb->alloc(1, 1))
+    if (!fb || !fb->alloc(1, 1, fmt))
         return nullptr;
+    fb->setImageDescription(desc);
     auto&         rd2 = ctx.m_data;
     const CRegion od  = rd2.damage.copy();
     const auto    op  = rd2.projectionType;
@@ -129,8 +138,8 @@ SP<Render::IFramebuffer> CManager::takeEmptyFb(Render::CRenderContext& ctx) {
     rd2.damage = od;
     rd2.fbSize = ofb;
     g_pHyprRenderer->setProjectionType(ctx, op);
-    m_emptyFb = fb;
-    return m_emptyFb;
+    m_emptyFbs[fmt] = fb;
+    return fb;
 }
 
 // Frees what has been idle for `keep_warm` seconds (everything with `all`).
@@ -144,7 +153,7 @@ void CManager::warmSweep(bool all) {
     std::erase_if(m_snapSpare, [&](const SSnapSpare& sp) { return all || now - sp.since > keep; });
     std::erase_if(m_snapCache, [&](const auto& kv) { return all || now - kv.second.since > keep; });
     if (all)
-        m_emptyFb.reset();
+        m_emptyFbs.clear();
 }
 
 // The view closed: a slow timer frees the buffers when they have been idle for long enough, and stops itself when none is left.

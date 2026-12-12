@@ -161,10 +161,12 @@ namespace {
         bool         aniso  = false;
     };
 
-    SMips beginMips(const SP<ITexture>& tex) {
-        static bool broken = false; // set when the driver refuses, so we stop trying
-        SMips       m;
-        if (broken || !tex || tex->m_texID == 0)
+    SMips beginMips(const SP<ITexture>& tex, DRMFormat fmt) {
+        static DRMFormat testedFmt = DRM_FORMAT_INVALID;
+        static bool      broken    = false; // set when the driver refuses for this format
+        SMips            m;
+        const bool       retest = testedFmt != fmt;
+        if ((!retest && broken) || !tex || tex->m_texID == 0)
             return m;
 
         static const bool HAS_ANISO = [] {
@@ -172,27 +174,25 @@ namespace {
             return ext && std::string_view(ext).contains("GL_EXT_texture_filter_anisotropic");
         }();
 
-        static bool tested = false;
-        GLint       prev   = 0;
+        GLint prev = 0;
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev);
-        if (!tested)
+        if (retest)
             while (glGetError() != GL_NO_ERROR) {}
 
         glBindTexture(GL_TEXTURE_2D, tex->m_texID);
         glGenerateMipmap(GL_TEXTURE_2D);
         bool failed = false;
-        if (!tested) {
-            failed = glGetError() != GL_NO_ERROR;
-            tested = true;
+        if (retest) {
+            failed    = glGetError() != GL_NO_ERROR;
+            broken    = failed;
+            testedFmt = fmt;
         }
         if (!failed && HAS_ANISO)
             glTexParameterf(GL_TEXTURE_2D, 0x84FE /* GL_TEXTURE_MAX_ANISOTROPY_EXT */, 8.F);
         glBindTexture(GL_TEXTURE_2D, prev);
 
-        if (failed) {
-            broken = true;
+        if (failed)
             return m;
-        }
 
         m.tex    = tex;
         m.oldMin = tex->minFilter;
@@ -363,23 +363,31 @@ SWindowTransformBuffer CVitroBase::transform(CRenderContext& ctx, const SWindowT
     if (box.w <= 0 || box.h <= 0)
         return in;
 
+    // Match the input work buffer's exact DRM pixel format (FP16 / 10-bit in HDR, ARGB8888 in SDR)
+    // and Color Management image description so Hyprland's renderTextureMesh performs lossless passthrough
+    // instead of clipping to 8-bit or double-converting SDR->HDR when compositing OUT back onto mainFB.
+    const DRMFormat fbFmt  = alphaFormatFor(in.framebuffer->m_drmFormat);
+    auto            fbDesc = in.framebuffer->imageDescription();
+    if (fbDesc.expired())
+        fbDesc = g_pHyprRenderer->workBufferImageDescription(ctx);
+
     // Off-screen snapshot capture for a side-workspace wing window in Switcher: capture into s->snap and emit nothing.
     if (m_sw && g_manager->m_swWingCap) {
         if (s->snapFrame != g_manager->m_frameNo) {
             s->snapFrame = g_manager->m_frameNo;
             if (const auto stex = in.framebuffer->getTexture(); stex && stex->m_size.x > 0 && stex->m_size.y > 0)
-                g_manager->captureSnap(ctx, *s, stex, box, in.box, SCALE);
+                g_manager->captureSnap(ctx, *s, stex, box, in.box, SCALE, fbFmt, fbDesc);
         }
-        if (const auto empty = g_manager->takeEmptyFb(ctx))
+        if (const auto empty = g_manager->takeEmptyFb(ctx, fbFmt, fbDesc))
             return {.framebuffer = empty, .box = CBox{in.box.x, in.box.y, 1, 1}};
         return {.framebuffer = in.framebuffer, .box = in.box, .success = false};
     }
 
     // A desktop widget (or a window drawn by the switcher) is drawn in its own pass; the normal pass must show nothing.
     if (!m_sw && g_manager->swallowsNormalDraw(*s)) {
-        if (const auto empty = g_manager->takeEmptyFb(ctx))
+        if (const auto empty = g_manager->takeEmptyFb(ctx, fbFmt, fbDesc))
             return {.framebuffer = empty, .box = CBox{in.box.x, in.box.y, 1, 1}};
-        const auto EMPTY = mon->resources()->getUnusedWorkBuffer(Vector2D{1, 1});
+        const auto EMPTY = g_pHyprRenderer->getWorkBuffer(ctx, Vector2D{1, 1});
         if (!EMPTY)
             return {.framebuffer = in.framebuffer, .box = in.box, .success = false};
         auto&         rd2   = ctx.m_data;
@@ -437,14 +445,14 @@ SWindowTransformBuffer CVitroBase::transform(CRenderContext& ctx, const SWindowT
         const prof::SStageScope bufScope(prof::ST_BUF);
         if (!prof::baseline()) {
             int gotW = (int)OUTPUTCANVAS.w, gotH = (int)OUTPUTCANVAS.h;
-            OUT = g_manager->takeOutFb(gotW, gotH, &gotW, &gotH);
+            OUT = g_manager->takeOutFb(gotW, gotH, fbFmt, fbDesc, &gotW, &gotH);
             if (OUT) {
                 OUTPUTCANVAS.w = gotW;
                 OUTPUTCANVAS.h = gotH;
             }
         }
-        if (!OUT) // ours failed to allocate: the monitor's pool as before
-            OUT = mon->resources()->getUnusedWorkBuffer(OUTPUTCANVAS.size());
+        if (!OUT) // ours failed to allocate: Hyprland's context-matched work buffer (same DRM format & CM desc)
+            OUT = g_pHyprRenderer->getWorkBuffer(ctx, OUTPUTCANVAS.size());
     }
     if (!OUT)
         return {.framebuffer = in.framebuffer, .box = in.box, .success = false};
@@ -466,11 +474,11 @@ SWindowTransformBuffer CVitroBase::transform(CRenderContext& ctx, const SWindowT
     // workspace is not rendered. Only the first pass of a frame holds the window (the second is the blur matte).
     if (!back && !m_sw && s->snapFrame != g_manager->m_frameNo && g_manager->wantsSnap(*s, w, mon)) {
         s->snapFrame = g_manager->m_frameNo;
-        g_manager->captureSnap(ctx, *s, tex, box, in.box, SCALE);
+        g_manager->captureSnap(ctx, *s, tex, box, in.box, SCALE, fbFmt, fbDesc);
     } else if (!back && m_sw && s->swWing && s->snapFrame != g_manager->m_frameNo &&
                (!s->snapOK || s->snapDirty || std::abs(s->snapBox.x - box.w) > 1.0 || std::abs(s->snapBox.y - box.h) > 1.0)) {
         s->snapFrame = g_manager->m_frameNo;
-        g_manager->captureSnap(ctx, *s, tex, box, in.box, SCALE);
+        g_manager->captureSnap(ctx, *s, tex, box, in.box, SCALE, fbFmt, fbDesc);
     }
 
     const bool useDragFx = !m_sw && !back && !boxy && s->dragFxMode >= 2 && s->dfx.active &&
@@ -543,7 +551,7 @@ SWindowTransformBuffer CVitroBase::transform(CRenderContext& ctx, const SWindowT
     // restrict it to heavily minified parked spines / minimized slats (overview snapshots keep their one-time mip chain).
     if (!m_sw && !s->ovItem && !s->deskItem && minify < 0.35 && !NOMIPS) {
         const prof::SStageScope mipScope(prof::ST_MIPS);
-        mips = beginMips(tex);
+        mips = beginMips(tex, fbFmt);
     }
 
     auto&         rd            = ctx.m_data;
@@ -693,18 +701,23 @@ namespace {
 }
 
 // Copies `tex` (the window as Hyprland rendered it, `inBox` device pixels of the monitor) into the window's snapshot.
-void CManager::captureSnap(CRenderContext& ctx, SState& s, const SP<ITexture>& tex, const CBox& box, const CBox& inBox, double SCALE) {
+void CManager::captureSnap(CRenderContext& ctx, SState& s, const SP<ITexture>& tex, const CBox& box, const CBox& inBox, double SCALE,
+                           DRMFormat format, NColorManagement::PImageDescription desc) {
     const prof::SStageScope snapScope(prof::ST_SNAP);
+    const DRMFormat         fmt = alphaFormatFor(format);
     const double k  = std::min(SNAP_SCALE, SNAP_MAX_EDGE / std::max(1.0, std::max(box.w, box.h) * SCALE));
     const int    pw = std::max(2, (int)std::lround(box.w * SCALE * k)), ph = std::max(2, (int)std::lround(box.h * SCALE * k));
     if (!s.snap)
-        s.snap = prof::baseline() ? nullptr : takeSnapFb(pw, ph); // a buffer of this size parked by the last view
+        s.snap = prof::baseline() ? nullptr : takeSnapFb(pw, ph, fmt); // a buffer of this size/format parked by the last view
     if (!s.snap)
         s.snap = g_pHyprRenderer->createFB("vitro-snap");
-    if (!s.snap->isAllocated() || (int)s.snap->m_size.x != pw || (int)s.snap->m_size.y != ph) {
-        if (!s.snap->alloc(pw, ph))
+    if (!s.snap->isAllocated() || (int)s.snap->m_size.x != pw || (int)s.snap->m_size.y != ph || s.snap->m_drmFormat != fmt) {
+        if (!s.snap->alloc(pw, ph, fmt))
             return;
     }
+    // Tag before binding so renderTextureMesh sees srcDesc == dstDesc (lossless HDR passthrough)
+    // and drawSnaps / swDrawWings inherit the exact color space.
+    s.snap->setImageDescription(desc);
 
     auto&         rd            = ctx.m_data;
     const CRegion oldDamage     = rd.damage.copy();
@@ -739,19 +752,20 @@ void CManager::captureSnap(CRenderContext& ctx, SState& s, const SP<ITexture>& t
 
     // a mip chain, kept: the snapshot is drawn much smaller than it is
     if (const auto st = s.snap->getTexture()) {
-        static bool noMips = false;
-        static bool tested = false;
-        if (!noMips) {
+        static DRMFormat testedFmt = DRM_FORMAT_INVALID;
+        static bool      noMips    = false;
+        const bool       retest    = testedFmt != fmt;
+        if (retest || !noMips) {
             const prof::SStageScope mipScope(prof::ST_MIPS);
             GLint prev = 0;
             glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev);
-            if (!tested)
+            if (retest)
                 while (glGetError() != GL_NO_ERROR) {}
             glBindTexture(GL_TEXTURE_2D, st->m_texID);
             glGenerateMipmap(GL_TEXTURE_2D);
-            if (!tested) {
-                noMips = glGetError() != GL_NO_ERROR;
-                tested = true;
+            if (retest) {
+                noMips    = glGetError() != GL_NO_ERROR;
+                testedFmt = fmt;
             }
             glBindTexture(GL_TEXTURE_2D, prev);
             if (!noMips) {

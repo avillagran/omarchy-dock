@@ -8,6 +8,7 @@
 #include <hyprland/src/render/Framebuffer.hpp>
 #include <hyprland/src/helpers/DeformableMesh.hpp>
 #include <hyprland/src/managers/eventLoop/EventLoopTimer.hpp>
+#include <drm_fourcc.h>
 #include <hyprland/src/config/values/types/BoolValue.hpp>
 #include <hyprland/src/config/values/types/IntValue.hpp>
 #include <hyprland/src/config/values/types/FloatValue.hpp>
@@ -764,7 +765,8 @@ namespace vitro {
         void          ovArmTimer();
         void          ovRefreshTick();
         void          drawSnaps(Render::CRenderContext& ctx);
-        void          captureSnap(Render::CRenderContext& ctx, SState& s, const SP<Render::ITexture>& tex, const CBox& box, const CBox& inBox, double scale);
+        void          captureSnap(Render::CRenderContext& ctx, SState& s, const SP<Render::ITexture>& tex, const CBox& box, const CBox& inBox, double scale,
+                                  DRMFormat format, NColorManagement::PImageDescription desc);
         bool          wantsSnap(const SState& s, const PHLWINDOW& w, const PHLMONITOR& mon) const;
         void          releaseBlur();
         // settings panel (settings.cpp, ui.cpp)
@@ -1156,22 +1158,28 @@ namespace vitro {
         };
         std::map<void*, SSnapCacheEntry> m_snapCache;
         void                      forgetSnap(void* key);
-        SP<Render::IFramebuffer>  takeSnapFb(int w, int h);
+        SP<Render::IFramebuffer>  takeSnapFb(int w, int h, DRMFormat format = DRM_FORMAT_ARGB8888);
         void                      parkSnap(SP<Render::IFramebuffer> fb);
 
+        struct SOutPoolKey {
+            int       w      = 0;
+            int       h      = 0;
+            DRMFormat format = DRM_FORMAT_ARGB8888;
+            auto      operator<=>(const SOutPoolKey&) const = default;
+        };
         struct SOutBuf {
             SP<Render::IFramebuffer> fb;
             uint64_t                 frame = 0; // the frame it was last handed out in
             Clock::time_point        used;
         };
-        std::map<std::pair<int, int>, std::vector<SOutBuf>> m_outPool;
-        SP<Render::IFramebuffer>                            m_emptyFb; // persistent 1x1 transparent FB for swallowed draws
+        std::map<SOutPoolKey, std::vector<SOutBuf>>         m_outPool;
+        std::map<DRMFormat, SP<Render::IFramebuffer>>       m_emptyFbs; // persistent 1x1 transparent FBs per DRM format for swallowed draws
         SP<Render::ITexture>                                m_scrimTex; // persistent switcher vignette texture (reused across opens)
         SP<CEventLoopTimer>                                 m_warmTimer;
         std::vector<void*>                                  m_tickKeys; // reusable scratch key list for tick()
         std::vector<SMeshRenderVertex>                      m_scratchV1, m_scratchV2, m_scratchV3, m_scratchQuad; // reusable zero-alloc mesh buffers
-        SP<Render::IFramebuffer>  takeOutFb(int reqW, int reqH, int* gotW = nullptr, int* gotH = nullptr);
-        SP<Render::IFramebuffer>  takeEmptyFb(Render::CRenderContext& ctx);
+        SP<Render::IFramebuffer>  takeOutFb(int reqW, int reqH, DRMFormat format, NColorManagement::PImageDescription desc, int* gotW = nullptr, int* gotH = nullptr);
+        SP<Render::IFramebuffer>  takeEmptyFb(Render::CRenderContext& ctx, DRMFormat format, NColorManagement::PImageDescription desc);
         void          warmArm();   // the view closed: a slow timer frees the buffers once they have been idle for `keep_warm` seconds
         void          warmSweep(bool all);
         void          warmShutdown();
@@ -1215,6 +1223,20 @@ namespace vitro {
     };
 
     inline UP<CManager> g_manager;
+
+    // Ensure off-screen transformer/snapshot FBOs always carry an alpha channel while preserving HDR/10-bit/FP16 precision.
+    inline DRMFormat alphaFormatFor(DRMFormat fmt) {
+        switch (fmt) {
+            case DRM_FORMAT_INVALID:
+            case DRM_FORMAT_XRGB8888: return DRM_FORMAT_ARGB8888;
+            case DRM_FORMAT_XBGR8888: return DRM_FORMAT_ABGR8888;
+            case DRM_FORMAT_XRGB2101010: return DRM_FORMAT_ARGB2101010;
+            case DRM_FORMAT_XBGR2101010: return DRM_FORMAT_ABGR2101010;
+            case DRM_FORMAT_XBGR16161616F: return DRM_FORMAT_ABGR16161616F;
+            case DRM_FORMAT_XRGB16161616F: return DRM_FORMAT_ARGB16161616F;
+            default: return fmt;
+        }
+    }
 
     // Accent (the active border colour) and background (the theme's) for the box's own drawing.
     struct SBoxPalette {
