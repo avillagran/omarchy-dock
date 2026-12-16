@@ -201,9 +201,28 @@ void CManager::ovWarmText() {
     if (!mon)
         return;
     const double S = mon->m_scale;
+    double       sideCardH = 120.0;
+    for (const auto& c : ov.cards) {
+        if (c.ws != ov.curWs) {
+            sideCardH = c.region.h;
+            break;
+        }
+    }
+    const int emptySidePx = std::clamp((int)std::lround(sideCardH * 0.26), 15, 22);
+    if (m_opt.ovWorkspaces) {
+        uiEmptyWsCard(S, 0);
+        uiEmptyWsCard(S, 1);
+    }
     for (const auto& l : ov.labels) {
-        const bool cur = l.ws == ov.curWs;
-        text(cur ? "Workspace " + std::to_string(l.ws) : std::to_string(l.ws), (int)((cur ? 17 : 26) * S), true);
+        if (!l.side) {
+            text("Workspace " + std::to_string(l.ws), (int)((l.empty ? 20 : 17) * S), true);
+            if (l.empty)
+                text("Empty", (int)(13 * S), false);
+        } else if (l.empty) {
+            text(std::to_string(l.ws), (int)(emptySidePx * S), true);
+        } else {
+            text(std::to_string(l.ws), (int)(14 * S), true);
+        }
     }
     for (auto* key : ov.items) {
         const auto* s = findByKey(key);

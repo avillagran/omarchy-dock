@@ -456,13 +456,18 @@ namespace vitro {
         struct SCard {
             int  ws;
             CBox region;
+            bool empty = false;
+            bool left  = false;
         };
         std::vector<SCard>    cards;
         int                   dropWs = 0;       // card the dragged window is over
         bool                  dropValid = false;
+        int                   hoverCardWs = 0;  // side workspace card hovered while not dragging
         struct SLabel {
             int  ws;
             Vec2 anchor;
+            bool side  = false;
+            bool empty = false;
         };
         std::vector<SLabel>   labels;
         int                   curWs = 0;
@@ -944,6 +949,7 @@ namespace vitro {
         void          vlog(const std::string& line) const;
         SP<Render::ITexture> uiLegend(const std::vector<std::pair<std::string, std::string>>& items, double scale);
         SP<Render::ITexture> uiSheet(double scale);
+        SP<Render::ITexture> uiEmptyWsCard(double scale, int state);
         void          drawUi(Render::CRenderContext& ctx, double alpha);
         std::map<std::string, SP<Render::ITexture>> m_ui;
         bool          help = false;     // the full cheat sheet is showing
@@ -988,6 +994,8 @@ namespace vitro {
         void          ovRefresh();
         void          ovDrop(SState& s, Vec2 pos);
         void          ovDropTarget(Vec2 pos);
+        int           ovCardAt(Vec2 pos) const;
+        void          ovDamageCard(int ws);
         void          debugItems();
         void          debugBox();
         void          drawOverlay(Render::CRenderContext& ctx, bool backdrop);

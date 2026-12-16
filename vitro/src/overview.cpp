@@ -288,6 +288,7 @@ void CManager::ovBegin() {
     ov.curWs     = wsNum(mon->m_activeWorkspace);
     ov.sel       = nullptr;
     ov.pressed   = ov.drag = nullptr;
+    ov.hoverCardWs = 0;
     ov.panelHover = -1;
     ov.panelPressed = false;
     ov.scrollAcc = 0;
@@ -414,6 +415,7 @@ void CManager::ovEnd() {
     ov.active = ov.open = ov.gesture = false;
     ov.p      = {};
     ov.sel = ov.pressed = ov.drag = nullptr;
+    ov.hoverCardWs   = 0;
     ov.panelHover    = -1;
     ov.panelPressed  = false;
     ov.hoverKey      = nullptr;
@@ -474,6 +476,7 @@ void CManager::ovClose(bool instant) {
     ov.open    = false;
     ov.gesture = false;
     ov.pressed = ov.drag = nullptr;
+    ov.hoverCardWs       = 0;
     ov.hoverKey          = nullptr;
     ov.toolHoverKey      = nullptr;
     ov.toolHoverKind     = 0;
@@ -994,6 +997,7 @@ void CManager::ovLayout() {
 
     const double X = mon->m_position.x, Y = mon->m_position.y, W = mon->m_size.x, H = mon->m_size.y;
     const double cxMon = X + W / 2;
+    const CBox   wa    = swu::workArea(mon);
 
     ov.mainRegion = {X + W * 0.17, Y + H * 0.20, W * 0.66, H * 0.70};
     ov.cards.clear();
@@ -1037,51 +1041,77 @@ void CManager::ovLayout() {
     };
 
     ov.labels.clear();
-    auto labelFor = [&](int ws, std::vector<SState*>& list) {
-        if (list.empty())
+    auto labelForMain = [&](int ws, std::vector<SState*>& list) {
+        if (list.empty()) {
+            ov.labels.push_back({ws, {X + W * 0.5, ov.mainRegion.y + ov.mainRegion.h * 0.46}, false, true});
             return;
+        }
         double cx = 0, top = 1e9;
         for (auto* s : list) {
             const Vec2 sz = sizeOf(s);
             cx += s->ovTgt.centre.x;
             top = std::min(top, s->ovTgt.centre.y - sz.y * s->ovTgt.scale / 2);
         }
-        ov.labels.push_back({ws, {cx / list.size(), top - 10}});
+        ov.labels.push_back({ws, {cx / list.size(), std::max(wa.y + 18.0, top - 10.0)}, false, false});
     };
 
     // the current workspace, in front: a gently curved wall facing the viewer
-    ov.cards.push_back({ov.curWs, ov.mainRegion});
     auto& cur = groups[ov.curWs];
+    ov.cards.push_back({ov.curWs, ov.mainRegion, cur.empty(), false});
     grid(
         cur, ov.mainRegion, 0.92, [&](Vec2 c) { return 11.0 * std::clamp((cxMon - c.x) / (W / 2), -1.0, 1.0); },
         [&](Vec2 c) { return -80.0 * std::abs((c.x - cxMon) / (W / 2)); });
-    labelFor(ov.curWs, cur);
+    labelForMain(ov.curWs, cur);
 
     // Other workspaces recede at both sides in the user's numbering: lower ids on the left, higher ids on
-    // the right, each column ascending from the top. Unnumbered ones (id 0) come last on the right;
-    // special workspaces have no card.
+    // the right, each column ascending from the top. Includes empty numbered workspaces up to a max of 10
+    // total workspaces so windows can be dragged directly into empty desktops.
+    constexpr int    OV_MAX_WORKSPACES = 10;
     std::vector<int> lows, highs;
-    for (auto& [ws, list] : groups) {
-        if (ws == ov.curWs || list.empty())
-            continue;
-        if (ws > 0 && ws < ov.curWs)
-            lows.push_back(ws);
-        else
-            highs.push_back(ws);
+    if (m_opt.ovWorkspaces) {
+        std::vector<int> allWs;
+        allWs.push_back(ov.curWs);
+        for (auto& [ws, list] : groups) {
+            if (!list.empty() && std::ranges::find(allWs, ws) == allWs.end())
+                allWs.push_back(ws);
+        }
+        for (int id = 1; id <= OV_MAX_WORKSPACES && (int)allWs.size() < OV_MAX_WORKSPACES; ++id) {
+            if (std::ranges::find(allWs, id) == allWs.end())
+                allWs.push_back(id);
+        }
+        for (int ws : allWs) {
+            if (ws == ov.curWs)
+                continue;
+            if (ws > 0 && ws < ov.curWs)
+                lows.push_back(ws);
+            else
+                highs.push_back(ws);
+        }
     }
     std::ranges::sort(lows);
     std::ranges::sort(highs, [](int a, int b) { return (a == 0 ? INT_MAX : a) < (b == 0 ? INT_MAX : b); });
 
+    const double topY    = std::max(Y + H * 0.06, wa.y + 54.0);
+    const double botY    = Y + H - (m_opt.hints ? 64.0 : 28.0);
+    const double availH  = std::max(120.0, botY - topY);
     const int    perSide = std::max<int>(1, (int)std::max(lows.size(), highs.size()));
-    const double slotH   = std::min(H * 0.30, H * 0.72 / perSide);
+    const double slotH   = std::min(H * 0.24, availH / perSide);
     auto         side    = [&](const std::vector<int>& ids, bool left) {
+        const double colH   = (double)ids.size() * slotH;
+        const double startY = topY + (availH - colH) * 0.5;
         for (size_t k = 0; k < ids.size(); ++k) {
-            const CBox   region{left ? X + W * 0.01 : X + W * 0.855, Y + H * 0.10 + k * slotH, W * 0.135, slotH * 0.86};
-            ov.cards.push_back({ids[k], region});
-            auto&        list = groups[ids[k]];
-            const double yaw  = left ? 58.0 : -58.0;
-            grid(list, region, 0.5, [&](Vec2) { return yaw; }, [&](Vec2) { return -140.0; });
-            labelFor(ids[k], list);
+            const int    ws    = ids[k];
+            const CBox   region{left ? X + W * 0.01 : X + W * 0.855, startY + k * slotH + slotH * 0.08, W * 0.135, slotH * 0.84};
+            auto&        list  = groups[ws];
+            const bool   empty = list.empty();
+            ov.cards.push_back({ws, region, empty, left});
+            if (!empty) {
+                const double yaw = left ? 58.0 : -58.0;
+                grid(list, region, 0.5, [&](Vec2) { return yaw; }, [&](Vec2) { return -140.0; });
+                ov.labels.push_back({ws, {region.x + region.w * 0.5, region.y + 12.0}, true, false});
+            } else {
+                ov.labels.push_back({ws, {region.x + region.w * 0.5, region.y + region.h * 0.5}, true, true});
+            }
         }
     };
     side(lows, true);
@@ -1123,6 +1153,29 @@ void CManager::ovDamageItem(void* key) {
     const double padX = fxPad + qw * 0.12;
     const double padY = fxPad + qh * 0.12;
     g_pHyprRenderer->damageBox(CBox{q.minX - padX, q.minY - padY, qw + 2 * padX, qh + 2 * padY + 48.0});
+}
+
+void CManager::ovDamageCard(int ws) {
+    if (ws == 0)
+        return;
+    for (const auto& c : ov.cards) {
+        if (c.ws == ws) {
+            CBox b = c.region;
+            b.expand(18.0);
+            g_pHyprRenderer->damageBox(b);
+            return;
+        }
+    }
+}
+
+int CManager::ovCardAt(Vec2 pos) const {
+    for (const auto& c : ov.cards) {
+        if (c.ws == ov.curWs)
+            continue;
+        if (pos.x >= c.region.x && pos.x <= c.region.x + c.region.w && pos.y >= c.region.y && pos.y <= c.region.y + c.region.h)
+            return c.ws;
+    }
+    return 0;
 }
 
 void CManager::ovTickItems(double dt, bool& moving, bool& fxOnly) {
@@ -1811,10 +1864,11 @@ void CManager::ovOnMove(Vec2 pos) {
         return;
 
     ov.pointer = pos;
-    void* const hoverBefore    = ov.hoverKey;
-    void* const selBefore      = ov.sel;
-    void* const toolKeyBefore  = ov.toolHoverKey;
-    const int   toolKindBefore = ov.toolHoverKind;
+    void* const hoverBefore     = ov.hoverKey;
+    void* const selBefore       = ov.sel;
+    void* const toolKeyBefore   = ov.toolHoverKey;
+    const int   toolKindBefore  = ov.toolHoverKind;
+    const int   hoverCardBefore = ov.hoverCardWs;
     if (const auto mon = ov.mon.lock()) {
         if (!ov.drag && swPanelOn()) {
             const int at = panelAt(mon, pos);
@@ -1824,11 +1878,13 @@ void CManager::ovOnMove(Vec2 pos) {
                 mon->scheduleFrame(Aquamarine::IOutput::AQ_SCHEDULE_ANIMATION);
             }
             if (at != -1) {
-                if (ov.hoverKey || ov.toolHoverKey) {
+                if (ov.hoverKey || ov.toolHoverKey || ov.hoverCardWs != 0) {
                     ovDamageItem(ov.hoverKey);
+                    ovDamageCard(ov.hoverCardWs);
                     ov.hoverKey      = nullptr;
                     ov.toolHoverKey  = nullptr;
                     ov.toolHoverKind = 0;
+                    ov.hoverCardWs   = 0;
                     mon->scheduleFrame(Aquamarine::IOutput::AQ_SCHEDULE_ANIMATION);
                 }
                 return;
@@ -1849,6 +1905,7 @@ void CManager::ovOnMove(Vec2 pos) {
             ov.hoverKey      = nullptr;
             ov.toolHoverKey  = nullptr;
             ov.toolHoverKind = 0;
+            ov.hoverCardWs   = 0;
             ovLayout(); // shrinks the dragged window
         }
     }
@@ -1862,27 +1919,32 @@ void CManager::ovOnMove(Vec2 pos) {
             ov.sel           = tw.get();
             ov.toolHoverKey  = tKind != 0 ? tw.get() : nullptr;
             ov.toolHoverKind = tKind;
+            ov.hoverCardWs   = 0;
         } else {
             ov.toolHoverKey  = nullptr;
             ov.toolHoverKind = 0;
             if (auto* s = ovHit(pos)) {
-                ov.sel      = s->key;
-                ov.hoverKey = ovInCurrent(*s, ov.curWs) ? s->key : nullptr;
+                ov.sel         = s->key;
+                ov.hoverKey    = ovInCurrent(*s, ov.curWs) ? s->key : nullptr;
+                ov.hoverCardWs = 0;
             } else {
-                ov.hoverKey = nullptr;
+                ov.hoverKey    = nullptr;
+                ov.hoverCardWs = ovCardAt(pos);
             }
         }
     } else {
         ov.hoverKey      = nullptr;
         ov.toolHoverKey  = nullptr;
         ov.toolHoverKind = 0;
+        ov.hoverCardWs   = 0;
         ovDropTarget(pos);
         repaint = true; // the dragged window follows the pointer
     }
 
     const bool toolChanged = ov.hoverKey != hoverBefore || ov.toolHoverKey != toolKeyBefore || ov.toolHoverKind != toolKindBefore;
-    // A pointer that only moves over the same window changes nothing on screen: no repaint, no tick.
-    if (repaint || ov.sel != selBefore || toolChanged || ov.drag || dragBefore) {
+    const bool cardChanged = ov.hoverCardWs != hoverCardBefore;
+    // A pointer that only moves over the same window or card changes nothing on screen: no repaint, no tick.
+    if (repaint || ov.sel != selBefore || toolChanged || cardChanged || ov.drag || dragBefore) {
         if (Animation::mgr())
             Animation::mgr()->requestTick();
         if (const auto mon = ov.mon.lock()) {
@@ -1898,6 +1960,10 @@ void CManager::ovOnMove(Vec2 pos) {
                     ovDamageItem(ov.hoverKey);
                 if (toolKeyBefore && toolKeyBefore != selBefore && toolKeyBefore != ov.sel && toolKeyBefore != hoverBefore)
                     ovDamageItem(toolKeyBefore);
+                if (cardChanged) {
+                    ovDamageCard(hoverCardBefore);
+                    ovDamageCard(ov.hoverCardWs);
+                }
             }
             mon->scheduleFrame(Aquamarine::IOutput::AQ_SCHEDULE_ANIMATION);
         }
@@ -1966,6 +2032,18 @@ bool CManager::ovOnButton(bool press, uint32_t button, Vec2 pos) {
             ov.pressPos = pos;
             return true;
         }
+        if (const int cardWs = ovCardAt(pos); cardWs > 0 && cardWs != ov.curWs) {
+            ovClose();
+            (void)Config::Actions::changeWorkspaceOnCurrentMonitor(std::to_string(cardWs));
+            return true;
+        }
+        if (const auto mon = ov.mon.lock(); mon && ov.curWs > 0 && ov.curWs != wsNum(mon->m_activeWorkspace) &&
+            pos.x >= ov.mainRegion.x && pos.x <= ov.mainRegion.x + ov.mainRegion.w &&
+            pos.y >= ov.mainRegion.y && pos.y <= ov.mainRegion.y + ov.mainRegion.h) {
+            ovClose();
+            (void)Config::Actions::changeWorkspaceOnCurrentMonitor(std::to_string(ov.curWs));
+            return true;
+        }
         ovClose(); // empty space closes
         return true;
     }
@@ -1984,6 +2062,12 @@ bool CManager::ovOnButton(bool press, uint32_t button, Vec2 pos) {
         ov.drag = nullptr;
         ovDrop(*s, pos);
         ovRefresh();
+        if (Animation::mgr())
+            Animation::mgr()->requestTick();
+        if (const auto mon = ov.mon.lock()) {
+            g_pHyprRenderer->damageMonitor(mon);
+            mon->scheduleFrame(Aquamarine::IOutput::AQ_SCHEDULE_ANIMATION);
+        }
         return true;
     }
 
@@ -2025,11 +2109,9 @@ bool CManager::ovOnAxis(double delta, int32_t deltaDiscrete, bool /*horizontal*/
     }
 
     std::vector<int> wsIds;
-    for (auto* key : ov.items) {
-        if (const auto* s = findByKey(key)) {
-            if (std::ranges::find(wsIds, s->ovGroup) == wsIds.end())
-                wsIds.push_back(s->ovGroup);
-        }
+    for (const auto& c : ov.cards) {
+        if (std::ranges::find(wsIds, c.ws) == wsIds.end())
+            wsIds.push_back(c.ws);
     }
     std::ranges::sort(wsIds, [](int a, int b) { return (a == 0 ? INT_MAX : a) < (b == 0 ? INT_MAX : b); });
 
@@ -2040,6 +2122,7 @@ bool CManager::ovOnAxis(double delta, int32_t deltaDiscrete, bool /*horizontal*/
         const int  nxt = ((cur + dir) % n + n) % n;
         ov.curWs       = wsIds[nxt];
         ovLayout();
+        ov.sel = nullptr;
         for (auto* key : ov.items) {
             if (const auto* s = findByKey(key); s && s->ovGroup == ov.curWs) {
                 ov.sel = key;
@@ -2119,7 +2202,10 @@ bool CManager::ovOnKey(uint32_t code, bool press) {
         case SPACE:
             if (auto* s = findByKey(ov.sel))
                 ovPick(s);
-            else
+            else if (const auto mon = ov.mon.lock(); mon && ov.curWs > 0 && ov.curWs != wsNum(mon->m_activeWorkspace)) {
+                ovClose();
+                (void)Config::Actions::changeWorkspaceOnCurrentMonitor(std::to_string(ov.curWs));
+            } else
                 ovClose();
             break;
         case W_KEY:
@@ -2214,6 +2300,75 @@ void CManager::drawOverlay(Render::CRenderContext& ctx, bool backdrop) {
 
     if (backdrop) {
         rect(CBox{mon->m_position.x, mon->m_position.y, mon->m_size.x, mon->m_size.y}, CHyprColor(0.02, 0.03, 0.07, 0.62 * p));
+        // Empty side workspaces render in the exact same 3D perspective plane as occupied side workspaces,
+        // before snapshots and live windows so dragged windows always glide cleanly over them.
+        Render::GL::g_pHyprOpenGL->scissor(ctx, CBox{});
+        {
+            const Camera cam  = cameraFor(mon, shift);
+            const double ar   = mon->m_size.x / std::max(1.0, mon->m_size.y);
+            const double open = std::clamp(p, 0.0, 1.0);
+            for (const auto& c : ov.cards) {
+                if (!c.empty || c.ws == ov.curWs)
+                    continue;
+                const bool   isDrop = ov.drag && ov.dropValid && ov.dropWs == c.ws;
+                const bool   isHov  = !ov.drag && ov.hoverCardWs == c.ws;
+                const auto   tex    = uiEmptyWsCard(S, (isHov || isDrop) ? 1 : 0);
+                if (!tex || !tex->ok())
+                    continue;
+                const double yaw = c.left ? 58.0 : -58.0;
+                const double cs  = std::max(0.35, std::cos(yaw * DEG));
+                const double ch  = std::min(c.region.h * 0.90, (c.region.w * 0.90) / (ar * cs));
+                const double cw  = std::min(c.region.w * 0.88 / cs, std::max(ch * ar, ch * 1.85));
+                Pose         pose;
+                pose.centre = {c.region.x + c.region.w * 0.5 + shift.x + (1.0 - open) * (c.left ? -36.0 : 36.0),
+                               c.region.y + c.region.h * 0.5 + shift.y};
+                pose.yaw    = yaw;
+                pose.z      = -140.0 + ((isHov || isDrop) ? 28.0 : 0.0);
+                pose.scale  = (0.86 + 0.14 * open) * ((isHov || isDrop) ? 1.05 : 1.0);
+                pose.alpha  = open;
+
+                const Quad q = projectQuad(pose, cam, cw, ch);
+                if (q.back)
+                    continue;
+                const CBox       EXT{q.minX, q.minY, std::max(1.0, q.maxX - q.minX), std::max(1.0, q.maxY - q.minY)};
+                const CBox       PX   = CBox{EXT}.scale(S);
+                const SProjector proj(pose, cam);
+                constexpr int    G    = 4;
+                constexpr int    STR  = G + 1;
+                const double     invG = 1.0 / G, invEw = 1.0 / EXT.w, invEh = 1.0 / EXT.h;
+                std::array<SMeshRenderVertex, STR * STR> gridV;
+                for (int iy = 0; iy <= G; ++iy) {
+                    const double v  = iy * invG;
+                    const double ly = (v - 0.5) * ch;
+                    for (int ix = 0; ix <= G; ++ix) {
+                        const double u = ix * invG;
+                        const Vec2   P = proj.at((u - 0.5) * cw, ly);
+                        auto&        o = gridV[(size_t)iy * (size_t)STR + (size_t)ix];
+                        o.x            = (float)((P.x - EXT.x) * invEw);
+                        o.y            = (float)((P.y - EXT.y) * invEh);
+                        o.u            = (float)u;
+                        o.v            = (float)v;
+                    }
+                }
+                auto& verts = m_scratchV1;
+                verts.clear();
+                verts.reserve((size_t)G * (size_t)G * 6);
+                for (int iy = 0; iy < G; ++iy) {
+                    const size_t r0 = (size_t)iy * (size_t)STR;
+                    const size_t r1 = r0 + (size_t)STR;
+                    for (int ix = 0; ix < G; ++ix) {
+                        const auto& a = gridV[r0 + (size_t)ix];
+                        const auto& b = gridV[r1 + (size_t)ix];
+                        const auto& cc = gridV[r0 + (size_t)ix + 1];
+                        const auto& d = gridV[r1 + (size_t)ix + 1];
+                        verts.push_back(a); verts.push_back(b); verts.push_back(cc);
+                        verts.push_back(cc); verts.push_back(b); verts.push_back(d);
+                    }
+                }
+                Render::GL::g_pHyprOpenGL->scissor(ctx, PX);
+                Render::GL::g_pHyprOpenGL->renderTextureMesh(ctx, tex, PX, verts, {.damage = &ctx.m_data.damage, .a = (float)open, .allowCustomUV = true});
+            }
+        }
         // Side-workspace snapshots draw first (each with its own under-glow right behind itself in z-order), then
         // under-glows of live windows draw on top of the side workspaces and right behind the live windows themselves.
         Render::GL::g_pHyprOpenGL->scissor(ctx, CBox{});
@@ -2260,18 +2415,55 @@ void CManager::drawOverlay(Render::CRenderContext& ctx, bool backdrop) {
         for (const auto& c : ov.cards) {
             if (c.ws != ov.dropWs)
                 continue;
-            CBox b = c.region;
-            b.expand(10);
-            rect(b, CHyprColor(hs.r, hs.g, hs.b, 0.10 * p), 14);
-            frame(b, 3, edge);
-            drawText(text("Move here", (int)(15 * S), true), {b.x + b.w / 2, b.y + b.h + 14}, p);
+            const bool isSide = c.ws != ov.curWs;
+            CBox       b      = c.region;
+            b.expand(isSide ? 3.0 : 10.0);
+            rect(b, CHyprColor(hs.r, hs.g, hs.b, (isSide ? 0.16 : 0.10) * p), isSide ? 10 : 14);
+            frame(b, isSide ? 2.5 : 3.0, edge);
+            if (isSide) {
+                const auto   lbl = text("Move to " + std::to_string(c.ws), (int)(13 * S), true);
+                const double lw  = lbl ? lbl->m_size.x / S : 68.0;
+                const double lh  = lbl ? lbl->m_size.y / S : 18.0;
+                const CBox   pill{b.x + (b.w - lw) * 0.5 - 8.0, b.y + (b.h - lh) * 0.5 - 4.0, lw + 16.0, lh + 8.0};
+                rect(pill, CHyprColor(0.05, 0.07, 0.11, 0.84 * p), 8);
+                drawText(lbl, {b.x + b.w * 0.5, b.y + b.h * 0.5}, p);
+            } else {
+                drawText(text("Move here", (int)(15 * S), true), {b.x + b.w / 2, b.y + b.h + 14}, p);
+            }
         }
     }
 
     // workspace labels
+    double sideCardH = 120.0;
+    for (const auto& c : ov.cards) {
+        if (c.ws != ov.curWs) {
+            sideCardH = c.region.h;
+            break;
+        }
+    }
+    const int emptySidePx = std::clamp((int)std::lround(sideCardH * 0.26), 15, 22);
     for (const auto& l : ov.labels) {
-        const bool cur = l.ws == ov.curWs;
-        drawText(text(cur ? "Workspace " + std::to_string(l.ws) : std::to_string(l.ws), (int)((cur ? 17 : 26) * S), true), {l.anchor.x, l.anchor.y}, (cur ? 0.75 : 0.9) * p);
+        const bool isDropTarget = ov.drag && ov.dropValid && ov.dropWs == l.ws;
+        if (!l.side) {
+            drawText(text("Workspace " + std::to_string(l.ws), (int)((l.empty ? 20 : 17) * S), true), {l.anchor.x, l.anchor.y}, 0.75 * p);
+            if (l.empty)
+                drawText(text("Empty", (int)(13 * S), false), {l.anchor.x, l.anchor.y + 24.0}, 0.45 * p);
+        } else if (l.empty) {
+            if (isDropTarget)
+                continue; // "Move to N" pill already sits centered in this card
+            const bool hov = !ov.drag && ov.hoverCardWs == l.ws;
+            drawText(text(std::to_string(l.ws), (int)(emptySidePx * S), true), {l.anchor.x, l.anchor.y}, (hov ? 0.98 : 0.72) * p);
+        } else {
+            if (isDropTarget && sideCardH < 110.0)
+                continue; // keep short cards uncluttered while the drop pill is centered
+            const auto   lbl = text(std::to_string(l.ws), (int)(14 * S), true);
+            const double lw  = lbl ? lbl->m_size.x / S : 14.0;
+            const double lh  = lbl ? lbl->m_size.y / S : 16.0;
+            const double pw  = std::max(24.0, lw + 12.0);
+            const double ph  = lh + 5.0;
+            rect(CBox{l.anchor.x - pw * 0.5, l.anchor.y - ph * 0.5, pw, ph}, CHyprColor(0.05, 0.07, 0.12, 0.78 * p), (int)(ph * 0.5));
+            drawText(lbl, {l.anchor.x, l.anchor.y}, 0.95 * p);
+        }
     }
 
     // titles and highlight
@@ -3489,11 +3681,19 @@ void vitro::addOverlay(Render::CRenderContext& ctx, bool backdrop) {
 // a margin outside its grid; anywhere else is the backdrop, and a drop there does nothing.
 void CManager::ovDropTarget(Vec2 pos) {
     ov.dropValid  = false;
+    double bestD2 = 1e30;
     for (const auto& c : ov.cards) {
-        const double mx = c.region.w * 0.06, my = c.region.h * 0.06;
+        const double mx = std::min(10.0, c.region.w * 0.06);
+        const double my = std::min(4.0, c.region.h * 0.05);
         if (pos.x >= c.region.x - mx && pos.x <= c.region.x + c.region.w + mx && pos.y >= c.region.y - my && pos.y <= c.region.y + c.region.h + my) {
-            ov.dropWs     = c.ws;
-            ov.dropValid  = true;
+            const double dx = pos.x - (c.region.x + c.region.w * 0.5);
+            const double dy = pos.y - (c.region.y + c.region.h * 0.5);
+            const double d2 = dx * dx + dy * dy;
+            if (d2 < bestD2) {
+                bestD2       = d2;
+                ov.dropWs    = c.ws;
+                ov.dropValid = true;
+            }
         }
     }
 }

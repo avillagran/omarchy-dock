@@ -207,6 +207,55 @@ SP<Render::ITexture> CManager::uiSheet(double s) {
     return tex;
 }
 
+// Translucent frosted-glass placeholder card for empty side workspaces in Overview.
+// state: 0 = idle, 1 = hovered.
+SP<Render::ITexture> CManager::uiEmptyWsCard(double s, int state) {
+    const std::string key = std::to_string((int)std::lround(s * 100.0)) + "EWC|" + std::to_string(state);
+    if (const auto it = m_ui.find(key); it != m_ui.end())
+        return it->second;
+    if (m_ui.size() > 256)
+        m_ui.clear();
+
+    const int    w = std::max(8, (int)std::lround(240.0 * s));
+    const int    h = std::max(8, (int)std::lround(150.0 * s));
+    const double r = 14.0 * s;
+    auto*        surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+    auto*        cr   = cairo_create(surf);
+
+    const bool hov = state > 0;
+    const double pad = 1.5 * s;
+    roundedRect(cr, pad, pad, w - 2.0 * pad, h - 2.0 * pad, r);
+    auto* grad = cairo_pattern_create_linear(0, 0, 0, h);
+    if (hov) {
+        cairo_pattern_add_color_stop_rgba(grad, 0.0, 0.20, 0.25, 0.36, 0.56);
+        cairo_pattern_add_color_stop_rgba(grad, 1.0, 0.10, 0.13, 0.20, 0.44);
+    } else {
+        cairo_pattern_add_color_stop_rgba(grad, 0.0, 0.13, 0.16, 0.24, 0.40);
+        cairo_pattern_add_color_stop_rgba(grad, 1.0, 0.05, 0.07, 0.11, 0.30);
+    }
+    cairo_set_source(cr, grad);
+    cairo_fill_preserve(cr);
+    cairo_pattern_destroy(grad);
+
+    cairo_set_source_rgba(cr, 0.78, 0.86, 1.0, hov ? 0.58 : 0.26);
+    cairo_set_line_width(cr, (hov ? 2.0 : 1.5) * s);
+    cairo_stroke(cr);
+
+    // Subtle inner dashed frame communicates an open drop slot.
+    const double ins = 9.0 * s;
+    roundedRect(cr, ins, ins, w - 2.0 * ins, h - 2.0 * ins, std::max(4.0 * s, r - ins * 0.6));
+    const double dashes[2] = {7.0 * s, 6.0 * s};
+    cairo_set_dash(cr, dashes, 2, 0.0);
+    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, hov ? 0.24 : 0.11);
+    cairo_set_line_width(cr, 1.0 * s);
+    cairo_stroke(cr);
+    cairo_set_dash(cr, nullptr, 0, 0.0);
+
+    auto tex = finish(cr, surf);
+    m_ui.emplace(key, tex);
+    return tex;
+}
+
 // The overview's legend bar and cheat sheet.
 void CManager::drawUi(Render::CRenderContext& ctx, double alpha) {
     const auto mon = ctx.m_data.pMonitor.lock();
