@@ -28,6 +28,8 @@
 #include <hyprland/src/input/Keys.hpp>
 #include <hyprland/src/managers/fullscreen/FullscreenController.hpp>
 #include <hyprland/src/output/Monitor.hpp>
+#include <hyprland/src/protocols/LayerShell.hpp>
+#include <hyprland/src/state/MonitorState.hpp>
 #include <hyprland/src/render/OpenGL.hpp>
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/render/WindowRenderPresentation.hpp>
@@ -231,10 +233,33 @@ namespace {
         CRegion m_clip;
     };
 
+    bool isTrueFullscreen(const PHLWINDOW& w) {
+        return w && Fullscreen::controller()->getFullscreenModes(w).internal == Fullscreen::FSMODE_FULLSCREEN;
+    }
+
+    bool wsHasTrueFullscreen(const PHLWORKSPACE& ws) {
+        return ws && Fullscreen::controller()->getFullscreenModes(ws).internal == Fullscreen::FSMODE_FULLSCREEN;
+    }
+
     bool eligible(const PHLWINDOW& w, const PHLMONITOR& mon) {
         if (!w || !w->mapped() || w->isHidden() || !w->m_workspace || w->onSpecialWorkspace() || w->m_monitor.lock() != mon)
             return false;
-        return !Fullscreen::controller()->isFullscreen(w);
+        // Never include windows from a workspace with a true fullscreen window: forcing that workspace to render
+        // for off-workspace snapshots would paint the untransformed fullscreen window behind Overview.
+        if (isTrueFullscreen(w) || wsHasTrueFullscreen(w->m_workspace))
+            return false;
+        // When a workspace has a maximized window (FSMODE_MAXIMIZED), Hyprland's renderWorkspaceWindowsFullscreen
+        // renders the maximized window (and floating windows above it), skipping windows covered beneath it.
+        if (const auto fsWin = Fullscreen::controller()->getFullscreenWindow(w->m_workspace); fsWin && fsWin != w) {
+            if (!w->isFloating())
+                return false;
+            const auto& all  = Desktop::windowState()->windows();
+            const auto  itFs = std::ranges::find(all, fsWin);
+            const auto  itW  = std::ranges::find(all, w);
+            if (itFs == all.end() || itW == all.end() || itW < itFs)
+                return false;
+        }
+        return true;
     }
 
     int wsNum(const PHLWORKSPACE& ws) {
@@ -280,7 +305,7 @@ void CManager::ovBegin() {
     widgetGripEnd();
 
     const auto mon = Desktop::focusState()->monitor();
-    if (!mon || !mon->m_activeWorkspace || Fullscreen::controller()->hasFullscreen(mon->m_activeWorkspace))
+    if (!mon || !mon->m_activeWorkspace || wsHasTrueFullscreen(mon->m_activeWorkspace))
         return;
 
     ov.mon       = mon;
@@ -289,6 +314,10 @@ void CManager::ovBegin() {
     ov.sel       = nullptr;
     ov.pressed   = ov.drag = nullptr;
     ov.hoverCardWs = 0;
+    ov.hasStrip    = false;
+    ov.dropStrip   = false;
+    ov.cardCur.clear();
+    ov.cardTgt.clear();
     ov.panelHover = -1;
     ov.panelPressed = false;
     ov.scrollAcc = 0;
@@ -324,6 +353,7 @@ void CManager::ovRefresh() {
         void* key = w.get();
         s.ovItem  = true;
         s.ovGroup = wsNum(w->m_workspace);
+        s.snapMisses = 0;
         now.push_back(key);
         attachTransformer(w);
         syncInputBlock(s);
@@ -416,6 +446,10 @@ void CManager::ovEnd() {
     ov.p      = {};
     ov.sel = ov.pressed = ov.drag = nullptr;
     ov.hoverCardWs   = 0;
+    ov.hasStrip      = false;
+    ov.dropStrip     = false;
+    ov.cardCur.clear();
+    ov.cardTgt.clear();
     ov.panelHover    = -1;
     ov.panelPressed  = false;
     ov.hoverKey      = nullptr;
@@ -477,6 +511,7 @@ void CManager::ovClose(bool instant) {
     ov.gesture = false;
     ov.pressed = ov.drag = nullptr;
     ov.hoverCardWs       = 0;
+    ov.dropStrip         = false;
     ov.hoverKey          = nullptr;
     ov.toolHoverKey      = nullptr;
     ov.toolHoverKind     = 0;
@@ -507,7 +542,7 @@ void CManager::ovToggle() {
 
 void CManager::swToOverview() {
     const auto mon = Desktop::focusState()->monitor();
-    if (!mon || !mon->m_activeWorkspace || Fullscreen::controller()->hasFullscreen(mon->m_activeWorkspace)) {
+    if (!mon || !mon->m_activeWorkspace || wsHasTrueFullscreen(mon->m_activeWorkspace)) {
         swCancel();
         return;
     }
@@ -775,7 +810,7 @@ void CManager::ovFrameBegin() {
     int firstTakes = ov.p.fresh ? 0 : 1; // at most one background workspace captured per frame to keep opening frames under budget
     for (auto& ref : ov.others) {
         const auto ws = ref.lock();
-        if (!ws || ws == mon->m_activeWorkspace || ws->visible())
+        if (!ws || ws == mon->m_activeWorkspace || ws->visible() || wsHasTrueFullscreen(ws))
             continue;
         bool need = ov.refreshWs.lock() == ws;
         for (auto* key : ov.items) {
@@ -783,7 +818,7 @@ void CManager::ovFrameBegin() {
                 break;
             const auto* s = findByKey(key);
             const auto  w = s ? s->window.lock() : nullptr;
-            if (!w || w->m_workspace != ws)
+            if (!w || w->m_workspace != ws || s->snapMisses >= 2)
                 continue;
             const CBox b = w->getFullWindowBoundingBox();
             if (!s->snapOK || std::abs(s->snapBox.x - b.w) > 1.0 || std::abs(s->snapBox.y - b.h) > 1.0)
@@ -831,6 +866,25 @@ void CManager::ovFrameEnd() {
             }
         }
     }
+    // Any window on a forced background workspace that Hyprland still skipped this frame gets a miss counter so
+    // an unrenderable window can never trap Overview in an infinite force-render loop.
+    for (const auto& fw : ov.forced) {
+        const auto ws = fw.ws.lock();
+        if (!ws)
+            continue;
+        for (auto* key : ov.items) {
+            auto*      s = findByKey(key);
+            const auto w = s ? s->window.lock() : nullptr;
+            if (!s || !w || w->m_workspace != ws)
+                continue;
+            const CBox b = w->getFullWindowBoundingBox();
+            const bool ok = s->snapOK && std::abs(s->snapBox.x - b.w) <= 1.0 && std::abs(s->snapBox.y - b.h) <= 1.0;
+            if (ok)
+                s->snapMisses = 0;
+            else if (s->snapMisses < 2)
+                ++s->snapMisses;
+        }
+    }
     ovReleaseForced();
     ov.refreshWs.reset();
     if (ov.takePending && ov.active) { // some workspace still waits for its first snapshot: damage only waiting quads
@@ -839,7 +893,7 @@ void CManager::ovFrameEnd() {
             for (auto* key : ov.items) {
                 const auto* s = findByKey(key);
                 const auto  w = s ? s->window.lock() : nullptr;
-                if (!w || !w->m_workspace || w->m_workspace == mon->m_activeWorkspace)
+                if (!w || !w->m_workspace || w->m_workspace == mon->m_activeWorkspace || s->snapMisses >= 2)
                     continue;
                 const CBox b = w->getFullWindowBoundingBox();
                 if (!s->snapOK || std::abs(s->snapBox.x - b.w) > 1.0 || std::abs(s->snapBox.y - b.h) > 1.0) {
@@ -999,13 +1053,42 @@ void CManager::ovLayout() {
     const double cxMon = X + W / 2;
     const CBox   wa    = swu::workArea(mon);
 
-    ov.mainRegion = {X + W * 0.17, Y + H * 0.20, W * 0.66, H * 0.70};
     ov.cards.clear();
+    ov.cardTgt.clear();
 
     std::map<int, std::vector<SState*>> groups;
+    std::vector<SState*>                stripWidgets;
     for (auto* key : ov.items) {
-        if (auto* s = findByKey(key))
+        auto* s = findByKey(key);
+        if (!s)
+            continue;
+        const auto w      = s->window.lock();
+        const bool pinned = widgetIsPinned(w);
+        if (s->widget) {
+            // Desktop-anchored windows for the currently viewed workspace (and any pinned desktop widget)
+            // live in the dedicated Desktop Bar at the bottom of Overview.
+            if (pinned || s->ovGroup == ov.curWs)
+                stripWidgets.push_back(s);
+            else
+                groups[s->ovGroup].push_back(s);
+        } else if (pinned) {
+            groups[ov.curWs].push_back(s);
+        } else {
             groups[s->ovGroup].push_back(s);
+        }
+    }
+
+    const double stripBot = Y + H - (m_opt.hints ? 62.0 : 20.0);
+    const double stripH   = std::clamp(H * 0.15, 102.0, 166.0);
+    ov.strip              = {X + W * 0.17, stripBot - stripH, W * 0.66, stripH};
+    ov.hasStrip           = !stripWidgets.empty();
+
+    if (ov.hasStrip) {
+        const double mainTop = std::max(Y + H * 0.09, wa.y + 42.0);
+        const double mainH   = std::max(140.0, (ov.strip.y - 24.0) - mainTop);
+        ov.mainRegion        = {X + W * 0.17, mainTop, W * 0.66, mainH};
+    } else {
+        ov.mainRegion = {X + W * 0.17, Y + H * 0.20, W * 0.66, H * 0.70};
     }
 
     auto sizeOf = [&](SState* s) {
@@ -1043,7 +1126,7 @@ void CManager::ovLayout() {
     ov.labels.clear();
     auto labelForMain = [&](int ws, std::vector<SState*>& list) {
         if (list.empty()) {
-            ov.labels.push_back({ws, {X + W * 0.5, ov.mainRegion.y + ov.mainRegion.h * 0.46}, false, true});
+            ov.labels.push_back({ws, {ov.mainRegion.x + ov.mainRegion.w * 0.5, ov.mainRegion.y + ov.mainRegion.h * 0.5}, false, true});
             return;
         }
         double cx = 0, top = 1e9;
@@ -1062,6 +1145,38 @@ void CManager::ovLayout() {
         cur, ov.mainRegion, 0.92, [&](Vec2 c) { return 11.0 * std::clamp((cxMon - c.x) / (W / 2), -1.0, 1.0); },
         [&](Vec2 c) { return -80.0 * std::abs((c.x - cxMon) / (W / 2)); });
     labelForMain(ov.curWs, cur);
+
+    // Bottom Desktop Bar: lay out desktop-anchored windows for the active preview (plus pinned widgets) in a clean centered row.
+    if (ov.hasStrip) {
+        std::ranges::sort(stripWidgets, [&](SState* a, SState* b) { return widgetRect(*a).x < widgetRect(*b).x; });
+        const int    n        = (int)stripWidgets.size();
+        const double padX     = 20.0;
+        const double gapX     = 16.0;
+        const double innerW   = std::max(40.0, ov.strip.w - 2.0 * padX);
+        const double maxSlotW = std::min(220.0, (innerW - gapX * std::max(0, n - 1)) / std::max(1, n));
+        const double maxSlotH = std::max(44.0, ov.strip.h - (m_opt.ovTitles ? 42.0 : 28.0));
+        const double rowY     = ov.strip.y + 18.0 + maxSlotH * 0.5;
+
+        std::vector<double> scales(n), widths(n);
+        double              totalW = 0.0;
+        for (int i = 0; i < n; ++i) {
+            const Vec2 sz = sizeOf(stripWidgets[i]);
+            scales[i]     = std::min({0.42, maxSlotW / sz.x, maxSlotH / sz.y});
+            widths[i]     = sz.x * scales[i];
+            totalW += widths[i] + (i > 0 ? gapX : 0.0);
+        }
+        double curX = ov.strip.x + (ov.strip.w - totalW) * 0.5;
+        for (int i = 0; i < n; ++i) {
+            SOvPose p;
+            p.centre              = {curX + widths[i] * 0.5, rowY};
+            p.yaw                 = 0.0;
+            p.z                   = -20.0;
+            p.scale               = scales[i];
+            p.alpha               = 1.0;
+            stripWidgets[i]->ovTgt = p;
+            curX += widths[i] + gapX;
+        }
+    }
 
     // Other workspaces recede at both sides in the user's numbering: lower ids on the left, higher ids on
     // the right, each column ascending from the top. Includes empty numbered workspaces up to a max of 10
@@ -1116,6 +1231,45 @@ void CManager::ovLayout() {
     };
     side(lows, true);
     side(highs, false);
+
+    // Build smooth 3D animation targets for every workspace card (center + sides) so scrolling between
+    // empty and occupied workspaces glides just as fluidly as windows.
+    const double ar = W / std::max(1.0, H);
+    for (const auto& c : ov.cards) {
+        SOverview::SCardAnim t;
+        t.init = true;
+        if (c.ws == ov.curWs) {
+            const double mh = std::min(ov.mainRegion.h * 0.72, ov.mainRegion.w * 0.72 / ar);
+            const double mw = mh * ar;
+            t.centre        = {ov.mainRegion.x + ov.mainRegion.w * 0.5, ov.mainRegion.y + ov.mainRegion.h * 0.5};
+            t.size          = {mw, mh};
+            t.yaw           = 0.0;
+            t.z             = -20.0;
+            t.scale         = 1.0;
+            t.alpha         = c.empty ? 0.58 : 0.0;
+        } else {
+            const double yaw = c.left ? 58.0 : -58.0;
+            const double cs  = std::max(0.35, std::cos(yaw * DEG));
+            const double ch  = std::min(c.region.h * 0.90, (c.region.w * 0.90) / (ar * cs));
+            const double cw  = std::min(c.region.w * 0.88 / cs, std::max(ch * ar, ch * 1.85));
+            t.centre         = {c.region.x + c.region.w * 0.5, c.region.y + c.region.h * 0.5};
+            t.size           = {cw, ch};
+            t.yaw            = yaw;
+            t.z              = -140.0;
+            t.scale          = 1.0;
+            t.alpha          = c.empty ? 1.0 : 0.0;
+        }
+        ov.cardTgt[c.ws] = t;
+        auto& curA       = ov.cardCur[c.ws];
+        if (!curA.init)
+            curA = t;
+    }
+    for (auto it = ov.cardCur.begin(); it != ov.cardCur.end();) {
+        if (!ov.cardTgt.contains(it->first))
+            it = ov.cardCur.erase(it);
+        else
+            ++it;
+    }
 
     // a dragged window is sized for the pointer
     if (ov.drag) {
@@ -1236,6 +1390,31 @@ void CManager::ovTickItems(double dt, bool& moving, bool& fxOnly) {
         if (s->hoverA.step(now)) {
             ovDamageItem(key);
             fxOnly = true;
+        }
+    }
+    // Smoothly animate workspace cards (empty and occupied) in lockstep with windows during workspace switches.
+    for (const auto& [ws, t] : ov.cardTgt) {
+        auto& c = ov.cardCur[ws];
+        if (!c.init) {
+            c = t;
+            continue;
+        }
+        const double d = std::abs(t.centre.x - c.centre.x) + std::abs(t.centre.y - c.centre.y) +
+                         std::abs(t.size.x - c.size.x) + std::abs(t.size.y - c.size.y) +
+                         std::abs(t.yaw - c.yaw) + std::abs(t.z - c.z) +
+                         std::abs(t.scale - c.scale) * 400.0 + std::abs(t.alpha - c.alpha) * 200.0;
+        if (d > 0.4) {
+            c.centre.x += (t.centre.x - c.centre.x) * f;
+            c.centre.y += (t.centre.y - c.centre.y) * f;
+            c.size.x   += (t.size.x - c.size.x) * f;
+            c.size.y   += (t.size.y - c.size.y) * f;
+            c.yaw      += (t.yaw - c.yaw) * f;
+            c.z        += (t.z - c.z) * f;
+            c.scale    += (t.scale - c.scale) * f;
+            c.alpha    += (t.alpha - c.alpha) * f;
+            moving = true;
+        } else {
+            c = t;
         }
     }
     if (m_fxOv.xf.step(now) | m_liftOv.step(now) | (m_panelOpen && m_panelPage == 1 && m_fxSw.xf.step(now)))
@@ -2159,6 +2338,96 @@ bool CManager::ovOnAxis(double delta, int32_t deltaDiscrete, bool /*horizontal*/
     return true;
 }
 
+// Mouse wheel / scroll over the empty desktop background switches workspaces (1..10) on the hovered monitor.
+// Never hijacks scroll over normal/floating windows, desktop widgets, minimized slats, or top/overlay/bottom layers.
+bool CManager::desktopOnAxis(double delta, int32_t deltaDiscrete, bool /*horizontal*/, Vec2 pos) {
+    if (ov.active || sw.active || sw.visual || desk.active || snap.dragging || m_gripWidget != nullptr)
+        return false;
+    if (g_pInputManager && ((uint32_t)g_pInputManager->getModsFromAllKBs() &
+                            ((uint32_t)Input::HL_MODIFIER_CTRL | (uint32_t)Input::HL_MODIFIER_ALT |
+                             (uint32_t)Input::HL_MODIFIER_META | (uint32_t)Input::HL_MODIFIER_SHIFT)) != 0)
+        return false;
+
+    const Vector2D pt{pos.x, pos.y};
+    PHLMONITOR     mon;
+    for (const auto& m : State::monitorState()->monitors()) {
+        if (m && CBox{m->m_position, m->m_size}.containsPoint(pt)) {
+            mon = m;
+            break;
+        }
+    }
+    if (!mon)
+        mon = Desktop::focusState()->monitor();
+    if (!mon || !mon->m_activeWorkspace || mon->m_activeSpecialWorkspace || Fullscreen::controller()->hasFullscreen(mon->m_activeWorkspace))
+        return false;
+
+    if (boxHitAt(pos) || widgetBtnHitAt(pos))
+        return false;
+
+    for (auto& [k, sp] : m_states) {
+        auto& s = *sp;
+        if (!s.widget || s.dead)
+            continue;
+        const auto w = s.window.lock();
+        if (!widgetVisibleOn(w, mon))
+            continue;
+        if (widgetRect(s).containsPoint(pt))
+            return false;
+    }
+
+    Desktop::CViewHitTester ht{*Desktop::viewState()};
+    PHLLS                   foundLayer = nullptr;
+    Vector2D                layerCoords;
+    ht.layerSurfaceAt(pt, &mon->m_layerSurfaceLayers[ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY], &layerCoords, &foundLayer);
+    if (!foundLayer)
+        ht.layerSurfaceAt(pt, &mon->m_layerSurfaceLayers[ZWLR_LAYER_SHELL_V1_LAYER_TOP], &layerCoords, &foundLayer);
+    if (!foundLayer)
+        ht.layerSurfaceAt(pt, &mon->m_layerSurfaceLayers[ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM], &layerCoords, &foundLayer);
+    if (foundLayer)
+        return false;
+
+    if (const auto hit = ht.windowAt(pt, Desktop::View::RESERVED_EXTENTS | Desktop::View::INPUT_EXTENTS | Desktop::View::ALLOW_FLOATING)) {
+        const auto* hs = find(hit);
+        if (!hs || !hs->boxed)
+            return false;
+    }
+
+    const auto now = Clock::now();
+    int        dir = 0;
+    if (deltaDiscrete != 0) {
+        dir             = deltaDiscrete > 0 ? 1 : -1;
+        m_deskScrollAcc = 0;
+    } else if (std::abs(delta) > 0.01) {
+        if (now - m_deskScrollT > std::chrono::milliseconds(260) || m_deskScrollAcc * delta < 0)
+            m_deskScrollAcc = 0;
+        m_deskScrollT = now;
+        m_deskScrollAcc += delta;
+        constexpr double THRESH = 24.0;
+        if (std::abs(m_deskScrollAcc) >= THRESH) {
+            if (now - m_deskSwitchT >= std::chrono::milliseconds(150)) {
+                dir             = m_deskScrollAcc > 0 ? 1 : -1;
+                m_deskScrollAcc = std::fmod(m_deskScrollAcc, THRESH);
+            } else {
+                m_deskScrollAcc = 0;
+            }
+        }
+    }
+    if (dir == 0)
+        return true;
+
+    const int cur = wsNum(mon->m_activeWorkspace);
+    if (cur <= 0)
+        return false;
+    const int nxt = std::clamp(cur + dir, 1, 10);
+    if (nxt != cur) {
+        m_deskSwitchT = now;
+        if (Desktop::focusState()->monitor() != mon)
+            (void)Config::Actions::focusMonitor(mon);
+        (void)Config::Actions::changeWorkspaceOnCurrentMonitor(std::to_string(nxt));
+    }
+    return true;
+}
+
 bool CManager::ovOnKey(uint32_t code, bool press) {
     if (!ov.active)
         return false;
@@ -2298,38 +2567,37 @@ void CManager::drawOverlay(Render::CRenderContext& ctx, bool backdrop) {
         return SHlPlane{poseFor(s, localBox, shift, mon), cameraOf(s, localBox, shift, mon), localBox.w, localBox.h};
     };
 
+    // Collect pinned desktop widgets that have captured snapshots so every side workspace preview shows them.
+    std::vector<SState*> pinnedWidgetSnaps;
+    for (auto* key : ov.items) {
+        auto* s = findByKey(key);
+        if (!s || !s->widget || !s->snapOK || !s->snap || s->dead)
+            continue;
+        const auto w = s->window.lock();
+        if (!w || !widgetIsPinned(w))
+            continue;
+        const auto tex = s->snap->getTexture();
+        if (tex && tex->ok())
+            pinnedWidgetSnaps.push_back(s);
+    }
+    std::ranges::sort(pinnedWidgetSnaps, [&](SState* a, SState* b) { return widgetRect(*a).x < widgetRect(*b).x; });
+
     if (backdrop) {
         rect(CBox{mon->m_position.x, mon->m_position.y, mon->m_size.x, mon->m_size.y}, CHyprColor(0.02, 0.03, 0.07, 0.62 * p));
-        // Empty side workspaces render in the exact same 3D perspective plane as occupied side workspaces,
-        // before snapshots and live windows so dragged windows always glide cleanly over them.
+        // Animated 3D frosted-glass workspace cards (both empty side cards and empty center card) plus miniature
+        // pinned desktop widgets on every side workspace preview, drawn before snapshots and live windows so
+        // dragged windows always glide cleanly on top.
         Render::GL::g_pHyprOpenGL->scissor(ctx, CBox{});
         {
             const Camera cam  = cameraFor(mon, shift);
-            const double ar   = mon->m_size.x / std::max(1.0, mon->m_size.y);
             const double open = std::clamp(p, 0.0, 1.0);
-            for (const auto& c : ov.cards) {
-                if (!c.empty || c.ws == ov.curWs)
-                    continue;
-                const bool   isDrop = ov.drag && ov.dropValid && ov.dropWs == c.ws;
-                const bool   isHov  = !ov.drag && ov.hoverCardWs == c.ws;
-                const auto   tex    = uiEmptyWsCard(S, (isHov || isDrop) ? 1 : 0);
-                if (!tex || !tex->ok())
-                    continue;
-                const double yaw = c.left ? 58.0 : -58.0;
-                const double cs  = std::max(0.35, std::cos(yaw * DEG));
-                const double ch  = std::min(c.region.h * 0.90, (c.region.w * 0.90) / (ar * cs));
-                const double cw  = std::min(c.region.w * 0.88 / cs, std::max(ch * ar, ch * 1.85));
-                Pose         pose;
-                pose.centre = {c.region.x + c.region.w * 0.5 + shift.x + (1.0 - open) * (c.left ? -36.0 : 36.0),
-                               c.region.y + c.region.h * 0.5 + shift.y};
-                pose.yaw    = yaw;
-                pose.z      = -140.0 + ((isHov || isDrop) ? 28.0 : 0.0);
-                pose.scale  = (0.86 + 0.14 * open) * ((isHov || isDrop) ? 1.05 : 1.0);
-                pose.alpha  = open;
 
+            auto drawQuad3D = [&](const SP<Render::ITexture>& tex, const Pose& pose, double cw, double ch, double alpha) {
+                if (!tex || !tex->ok() || alpha <= 0.004 || cw < 1.0 || ch < 1.0)
+                    return;
                 const Quad q = projectQuad(pose, cam, cw, ch);
                 if (q.back)
-                    continue;
+                    return;
                 const CBox       EXT{q.minX, q.minY, std::max(1.0, q.maxX - q.minX), std::max(1.0, q.maxY - q.minY)};
                 const CBox       PX   = CBox{EXT}.scale(S);
                 const SProjector proj(pose, cam);
@@ -2357,17 +2625,90 @@ void CManager::drawOverlay(Render::CRenderContext& ctx, bool backdrop) {
                     const size_t r0 = (size_t)iy * (size_t)STR;
                     const size_t r1 = r0 + (size_t)STR;
                     for (int ix = 0; ix < G; ++ix) {
-                        const auto& a = gridV[r0 + (size_t)ix];
-                        const auto& b = gridV[r1 + (size_t)ix];
+                        const auto& a  = gridV[r0 + (size_t)ix];
+                        const auto& b  = gridV[r1 + (size_t)ix];
                         const auto& cc = gridV[r0 + (size_t)ix + 1];
-                        const auto& d = gridV[r1 + (size_t)ix + 1];
+                        const auto& d  = gridV[r1 + (size_t)ix + 1];
                         verts.push_back(a); verts.push_back(b); verts.push_back(cc);
                         verts.push_back(cc); verts.push_back(b); verts.push_back(d);
                     }
                 }
                 Render::GL::g_pHyprOpenGL->scissor(ctx, PX);
-                Render::GL::g_pHyprOpenGL->renderTextureMesh(ctx, tex, PX, verts, {.damage = &ctx.m_data.damage, .a = (float)open, .allowCustomUV = true});
+                Render::GL::g_pHyprOpenGL->renderTextureMesh(ctx, tex, PX, verts, {.damage = &ctx.m_data.damage, .a = (float)alpha, .allowCustomUV = true});
+            };
+
+            struct SCardDraw {
+                const SOverview::SCard*     card;
+                const SOverview::SCardAnim* anim;
+            };
+            std::vector<SCardDraw> order;
+            order.reserve(ov.cards.size());
+            for (const auto& c : ov.cards) {
+                if (const auto it = ov.cardCur.find(c.ws); it != ov.cardCur.end() && it->second.init)
+                    order.push_back({&c, &it->second});
             }
+            std::ranges::stable_sort(order, [](const SCardDraw& a, const SCardDraw& b) { return a.anim->z < b.anim->z; });
+
+            for (const auto& item : order) {
+                const auto& c      = *item.card;
+                const auto& anim   = *item.anim;
+                const bool  isSide = c.ws != ov.curWs;
+                const bool  isDrop = isSide && ov.drag && ov.dropValid && ov.dropWs == c.ws;
+                const bool  isHov  = isSide && !ov.drag && ov.hoverCardWs == c.ws;
+
+                Pose pose;
+                pose.centre = {anim.centre.x + shift.x + (1.0 - open) * (isSide ? (c.left ? -36.0 : 36.0) : 0.0),
+                               anim.centre.y + shift.y};
+                pose.yaw    = anim.yaw;
+                pose.z      = anim.z + ((isHov || isDrop) ? 28.0 : 0.0);
+                pose.scale  = anim.scale * (0.86 + 0.14 * open) * ((isHov || isDrop) ? 1.05 : 1.0);
+                pose.alpha  = anim.alpha * open;
+
+                if (pose.alpha > 0.005) {
+                    const auto tex = uiEmptyWsCard(S, (isHov || isDrop) ? 1 : 0);
+                    drawQuad3D(tex, pose, anim.size.x, anim.size.y, pose.alpha);
+                }
+
+                // Draw pinned desktop widgets along the bottom desktop strip of every side workspace preview.
+                if (isSide && !pinnedWidgetSnaps.empty()) {
+                    const int    nw    = (int)pinnedWidgetSnaps.size();
+                    const double padX  = anim.size.x * 0.08;
+                    const double gapX  = anim.size.x * 0.04;
+                    const double maxW  = std::max(8.0, (anim.size.x - 2.0 * padX - gapX * std::max(0, nw - 1)) / std::max(1, nw));
+                    const double maxH  = std::max(8.0, anim.size.y * 0.28);
+                    std::vector<Vec2> msz(nw);
+                    double            totW = 0.0;
+                    for (int i = 0; i < nw; ++i) {
+                        const double bw = std::max(1.0, pinnedWidgetSnaps[i]->snapBox.x);
+                        const double bh = std::max(1.0, pinnedWidgetSnaps[i]->snapBox.y);
+                        const double sc = std::min(maxW / bw, maxH / bh);
+                        msz[i]          = {bw * sc, bh * sc};
+                        totW += msz[i].x + (i > 0 ? gapX : 0.0);
+                    }
+                    const double cyLocal = anim.size.y * 0.5 - maxH * 0.5 - anim.size.y * 0.07;
+                    double       lx      = -totW * 0.5;
+                    const double radY    = pose.yaw * DEG;
+                    const double cyaw    = std::cos(radY);
+                    const double syaw    = std::sin(radY);
+                    for (int i = 0; i < nw; ++i) {
+                        const double wxLocal = (lx + msz[i].x * 0.5) * pose.scale;
+                        Pose         wp      = pose;
+                        wp.centre            = {pose.centre.x + wxLocal * cyaw, pose.centre.y + cyLocal * pose.scale};
+                        wp.z                 = pose.z + (-wxLocal * syaw) + 4.0;
+                        wp.alpha             = 0.92 * open;
+                        drawQuad3D(pinnedWidgetSnaps[i]->snap->getTexture(), wp, msz[i].x, msz[i].y, wp.alpha);
+                        lx += msz[i].x + gapX;
+                    }
+                }
+            }
+        }
+        // Bottom Desktop Bar backdrop (drawn before drawSnaps and preDrawWidgets so both live and snapshot widgets sit on top).
+        if (ov.hasStrip) {
+            const double open = std::clamp(p, 0.0, 1.0);
+            CBox         sb   = ov.strip;
+            sb.y += (1.0 - open) * 26.0;
+            rect(sb, CHyprColor(0.05, 0.07, 0.12, 0.58 * open), 14);
+            rect(CBox{sb.x + 14.0, sb.y, std::max(1.0, sb.w - 28.0), 1.0}, CHyprColor(0.78, 0.86, 1.0, 0.20 * open));
         }
         // Side-workspace snapshots draw first (each with its own under-glow right behind itself in z-order), then
         // under-glows of live windows draw on top of the side workspaces and right behind the live windows themselves.
@@ -2402,8 +2743,31 @@ void CManager::drawOverlay(Render::CRenderContext& ctx, bool backdrop) {
         Render::GL::g_pHyprOpenGL->renderTexture(ctx, tex, b, {.a = (float)a});
     };
 
+    // Bottom Desktop Bar label & drag-to-desktop drop highlight
+    if (ov.hasStrip) {
+        const double open = std::clamp(p, 0.0, 1.0);
+        const double sy   = ov.strip.y + (1.0 - open) * 26.0;
+        drawText(text("Desktop", (int)(12 * S), true), {ov.strip.x + 16.0, sy + 11.0}, 0.55 * open, true);
+        if (ov.drag && ov.dropStrip) {
+            const auto&      hs = m_fxOv.cur;
+            const CHyprColor edge(hs.r, hs.g, hs.b, 0.9 * p);
+            CBox             b = ov.strip;
+            b.expand(4.0);
+            rect(b, CHyprColor(hs.r, hs.g, hs.b, 0.14 * p), 14);
+            rect(CBox{b.x, b.y, b.w, 2.5}, edge);
+            rect(CBox{b.x, b.y + b.h - 2.5, b.w, 2.5}, edge);
+            rect(CBox{b.x, b.y, 2.5, b.h}, edge);
+            rect(CBox{b.x + b.w - 2.5, b.y, 2.5, b.h}, edge);
+            const auto   lbl = text("Send to desktop", (int)(13 * S), true);
+            const double lw  = lbl ? lbl->m_size.x / S : 100.0;
+            const double lh  = lbl ? lbl->m_size.y / S : 18.0;
+            rect(CBox{b.x + (b.w - lw) * 0.5 - 10.0, b.y + (b.h - lh) * 0.5 - 5.0, lw + 20.0, lh + 10.0}, CHyprColor(0.05, 0.07, 0.11, 0.86 * p), 8);
+            drawText(lbl, {b.x + b.w * 0.5, b.y + b.h * 0.5}, p);
+        }
+    }
+
     // what a dragged window would do: highlight the card it would move to
-    if (ov.drag && ov.dropValid) {
+    if (ov.drag && ov.dropValid && !ov.dropStrip) {
         const auto&      hs = m_fxOv.cur;
         const CHyprColor edge(hs.r, hs.g, hs.b, 0.9 * p);
         auto frame = [&](CBox b, double t, const CHyprColor& c) {
@@ -2428,12 +2792,13 @@ void CManager::drawOverlay(Render::CRenderContext& ctx, bool backdrop) {
                 rect(pill, CHyprColor(0.05, 0.07, 0.11, 0.84 * p), 8);
                 drawText(lbl, {b.x + b.w * 0.5, b.y + b.h * 0.5}, p);
             } else {
-                drawText(text("Move here", (int)(15 * S), true), {b.x + b.w / 2, b.y + b.h + 14}, p);
+                const auto* ds = findByKey(ov.drag);
+                drawText(text(ds && ds->widget ? "Lift to workspace" : "Move here", (int)(15 * S), true), {b.x + b.w / 2, b.y + b.h + 14}, p);
             }
         }
     }
 
-    // workspace labels
+    // workspace labels (following each card's animated 3D position during workspace transitions)
     double sideCardH = 120.0;
     for (const auto& c : ov.cards) {
         if (c.ws != ov.curWs) {
@@ -2441,18 +2806,25 @@ void CManager::drawOverlay(Render::CRenderContext& ctx, bool backdrop) {
             break;
         }
     }
-    const int emptySidePx = std::clamp((int)std::lround(sideCardH * 0.26), 15, 22);
+    const int  emptySidePx   = std::clamp((int)std::lround(sideCardH * 0.26), 15, 22);
+    const bool hasPinnedMini = !pinnedWidgetSnaps.empty();
     for (const auto& l : ov.labels) {
-        const bool isDropTarget = ov.drag && ov.dropValid && ov.dropWs == l.ws;
+        const bool isDropTarget = ov.drag && ov.dropValid && !ov.dropStrip && ov.dropWs == l.ws;
+        const auto animIt       = ov.cardCur.find(l.ws);
+        const bool hasAnim      = animIt != ov.cardCur.end() && animIt->second.init;
         if (!l.side) {
-            drawText(text("Workspace " + std::to_string(l.ws), (int)((l.empty ? 20 : 17) * S), true), {l.anchor.x, l.anchor.y}, 0.75 * p);
+            const Vec2 pos = (l.empty && hasAnim) ? animIt->second.centre : l.anchor;
+            drawText(text("Workspace " + std::to_string(l.ws), (int)((l.empty ? 20 : 17) * S), true), {pos.x, pos.y - (l.empty ? 8.0 : 0.0)}, 0.75 * p);
             if (l.empty)
-                drawText(text("Empty", (int)(13 * S), false), {l.anchor.x, l.anchor.y + 24.0}, 0.45 * p);
+                drawText(text("Empty", (int)(13 * S), false), {pos.x, pos.y + 16.0}, 0.45 * p);
         } else if (l.empty) {
             if (isDropTarget)
                 continue; // "Move to N" pill already sits centered in this card
             const bool hov = !ov.drag && ov.hoverCardWs == l.ws;
-            drawText(text(std::to_string(l.ws), (int)(emptySidePx * S), true), {l.anchor.x, l.anchor.y}, (hov ? 0.98 : 0.72) * p);
+            Vec2       pos = hasAnim ? animIt->second.centre : l.anchor;
+            if (hasPinnedMini && hasAnim)
+                pos.y -= animIt->second.size.y * 0.14;
+            drawText(text(std::to_string(l.ws), (int)(emptySidePx * S), true), pos, (hov ? 0.98 : 0.72) * p);
         } else {
             if (isDropTarget && sideCardH < 110.0)
                 continue; // keep short cards uncluttered while the drop pill is centered
@@ -2461,8 +2833,9 @@ void CManager::drawOverlay(Render::CRenderContext& ctx, bool backdrop) {
             const double lh  = lbl ? lbl->m_size.y / S : 16.0;
             const double pw  = std::max(24.0, lw + 12.0);
             const double ph  = lh + 5.0;
-            rect(CBox{l.anchor.x - pw * 0.5, l.anchor.y - ph * 0.5, pw, ph}, CHyprColor(0.05, 0.07, 0.12, 0.78 * p), (int)(ph * 0.5));
-            drawText(lbl, {l.anchor.x, l.anchor.y}, 0.95 * p);
+            const Vec2   pos = hasAnim ? Vec2{animIt->second.centre.x, animIt->second.centre.y - animIt->second.size.y * 0.5 + 12.0} : l.anchor;
+            rect(CBox{pos.x - pw * 0.5, pos.y - ph * 0.5, pw, ph}, CHyprColor(0.05, 0.07, 0.12, 0.78 * p), (int)(ph * 0.5));
+            drawText(lbl, pos, 0.95 * p);
         }
     }
 
@@ -3681,6 +4054,15 @@ void vitro::addOverlay(Render::CRenderContext& ctx, bool backdrop) {
 // a margin outside its grid; anywhere else is the backdrop, and a drop there does nothing.
 void CManager::ovDropTarget(Vec2 pos) {
     ov.dropValid  = false;
+    ov.dropStrip  = false;
+    const auto* ds = findByKey(ov.drag);
+    if (ov.hasStrip && ds && !ds->widget) {
+        if (pos.x >= ov.strip.x - 6.0 && pos.x <= ov.strip.x + ov.strip.w + 6.0 &&
+            pos.y >= ov.strip.y - 6.0 && pos.y <= ov.strip.y + ov.strip.h + 6.0) {
+            ov.dropStrip = true;
+            return;
+        }
+    }
     double bestD2 = 1e30;
     for (const auto& c : ov.cards) {
         const double mx = std::min(10.0, c.region.w * 0.06);
@@ -3698,16 +4080,28 @@ void CManager::ovDropTarget(Vec2 pos) {
     }
 }
 
-// A window let go in the overview. On a card it moves to that workspace (when it comes from another); anywhere else, on the
-// backdrop, nothing happens and the window stays where it was.
+// A window let go in the overview. On the Desktop Bar it anchors to the desktop; on a card it moves to that workspace
+// (or lifts a desktop widget back onto the current workspace); anywhere else on the backdrop, nothing happens.
 void CManager::ovDrop(SState& s, Vec2 pos) {
     const auto w = s.window.lock();
     if (!w || ov.cards.empty())
         return;
     ovDropTarget(pos);
-    const bool onCard = ov.dropValid;
-    const int  ws     = ov.dropWs;
-    ov.dropValid      = false;
-    if (onCard && wsNum(w->m_workspace) != ws)
-        (void)Config::Actions::moveToWorkspace(std::to_string(ws), true, w);
+    const bool onStrip = ov.dropStrip;
+    const bool onCard  = ov.dropValid;
+    const int  ws      = ov.dropWs;
+    ov.dropStrip       = false;
+    ov.dropValid       = false;
+    if (onStrip && !s.widget) {
+        toggleWindowDesktop(w);
+        return;
+    }
+    if (onCard) {
+        if (s.widget && ws == ov.curWs) {
+            unWidget(w);
+            return;
+        }
+        if (wsNum(w->m_workspace) != ws)
+            (void)Config::Actions::moveToWorkspace(std::to_string(ws), true, w);
+    }
 }

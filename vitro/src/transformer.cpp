@@ -471,8 +471,12 @@ SWindowTransformBuffer CVitroBase::transform(CRenderContext& ctx, const SWindowT
         return in;
 
     // A window of a workspace that is not showing: keep a downscaled copy, which the view draws on frames when the
-    // workspace is not rendered. Only the first pass of a frame holds the window (the second is the blur matte).
-    if (!back && !m_sw && s->snapFrame != g_manager->m_frameNo && g_manager->wantsSnap(*s, w, mon)) {
+    // workspace is not rendered. Also capture pinned desktop widgets once in Overview so every side workspace preview
+    // can render them cleanly. Only the first pass of a frame holds the window (the second is the blur matte).
+    const bool pinnedWidgetSnap = !back && !m_sw && g_manager->ov.active && s->ovItem && s->widget &&
+                                  bool(w->m_state & Desktop::View::WINDOW_STATE_PINNED) &&
+                                  (!s->snapOK || s->snapDirty || std::abs(s->snapBox.x - box.w) > 1.0 || std::abs(s->snapBox.y - box.h) > 1.0);
+    if (!back && !m_sw && s->snapFrame != g_manager->m_frameNo && (g_manager->wantsSnap(*s, w, mon) || pinnedWidgetSnap)) {
         s->snapFrame = g_manager->m_frameNo;
         g_manager->captureSnap(ctx, *s, tex, box, in.box, SCALE, fbFmt, fbDesc);
     } else if (!back && m_sw && s->swWing && s->snapFrame != g_manager->m_frameNo &&

@@ -31,10 +31,17 @@ fi
 if (( do_dock )); then
   command -v omarchy-restart-shell >/dev/null
   sudo python3 "$bundle/scripts/apply.py" --bundle "$bundle" "${action[@]}"
+  sudo python3 "$bundle/scripts/system-hook.py" --bundle "$bundle" "${action[@]}"
 fi
 
 if (( do_vitro )) && [[ -d "$bundle/vitro" ]]; then
   bash "$bundle/scripts/vitro-install.sh" --bundle "$bundle" "${action[@]}"
+fi
+
+if [[ -f "$bundle/scripts/update-notifier.sh" ]]; then
+  if [[ "${action[0]:-}" != --uninstall ]] || (( do_dock && do_vitro )); then
+    bash "$bundle/scripts/update-notifier.sh" --bundle "$bundle" "${action[@]}"
+  fi
 fi
 
 if (( do_dock )) && [[ "${action[0]:-}" != --check ]]; then

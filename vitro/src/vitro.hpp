@@ -329,6 +329,7 @@ namespace vitro {
         SP<Render::IFramebuffer> snap;
         bool                     snapOK = false;
         bool                     snapDirty = true;  // the client committed since the snapshot was taken
+        uint8_t                  snapMisses = 0;    // consecutive forced frames where Hyprland skipped rendering this window
         CHyprSignalListener      snapListener;
         Vec2                     snapBox;       // the window box (logical) the snapshot was taken at
         uint64_t                 snapFrame = 0;  // the frame it was last captured in (the matte pass of a blurred window comes second)
@@ -453,6 +454,9 @@ namespace vitro {
         void*                 drag = nullptr;
         Vec2                  pointer, pressPos, dragOff;
         CBox                  mainRegion; // global coordinates
+        CBox                  strip;      // bottom Desktop Bar for desktop-anchored widgets
+        bool                  hasStrip = false;
+        bool                  dropStrip = false; // dragged normal window hovering the Desktop Bar
         struct SCard {
             int  ws;
             CBox region;
@@ -460,6 +464,17 @@ namespace vitro {
             bool left  = false;
         };
         std::vector<SCard>    cards;
+        struct SCardAnim {
+            Vec2   centre;
+            Vec2   size;
+            double yaw   = 0;
+            double z     = 0;
+            double scale = 1;
+            double alpha = 0;
+            bool   init  = false;
+        };
+        std::map<int, SCardAnim> cardCur;
+        std::map<int, SCardAnim> cardTgt;
         int                   dropWs = 0;       // card the dragged window is over
         bool                  dropValid = false;
         int                   hoverCardWs = 0;  // side workspace card hovered while not dragging
@@ -990,6 +1005,7 @@ namespace vitro {
         bool          ovOnButton(bool press, uint32_t button, Vec2 pos);
         void          ovOnMove(Vec2 pos);
         bool          ovOnAxis(double delta, int32_t deltaDiscrete, bool horizontal, Vec2 pos);
+        bool          desktopOnAxis(double delta, int32_t deltaDiscrete, bool horizontal, Vec2 pos);
         bool          ovOnKey(uint32_t code, bool press);
         void          ovRefresh();
         void          ovDrop(SState& s, Vec2 pos);
@@ -1228,6 +1244,9 @@ namespace vitro {
         std::map<void*, UP<SState>> m_states;
         uint64_t                    m_seq = 0;
         Clock::time_point           m_last = Clock::now();
+        double                      m_deskScrollAcc = 0;
+        Clock::time_point           m_deskScrollT{};
+        Clock::time_point           m_deskSwitchT{};
     };
 
     inline UP<CManager> g_manager;

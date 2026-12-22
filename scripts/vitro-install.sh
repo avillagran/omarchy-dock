@@ -19,8 +19,11 @@ done
 home_dir="${HOME:?HOME must be set}"
 lib_dir="$home_dir/.local/lib/vitro"
 bin_dir="$home_dir/.local/bin"
+share_dir="$home_dir/.local/share/omarchy-dock"
+cached_src="$share_dir/vitro"
 hypr_dir="$home_dir/.config/hypr"
 plugin_so="$lib_dir/vitro.so"
+hypr_ver_file="$lib_dir/hyprland.version"
 load_bin="$bin_dir/vitro-load"
 autoload_lua="$hypr_dir/vitro-autoload.lua"
 user_lua="$hypr_dir/vitro.lua"
@@ -114,6 +117,7 @@ write_vitro_load_bin() {
   cat >"$tmp" <<'EOF'
 #!/bin/sh
 # Load or reload ~/.local/lib/vitro/vitro.so into the active Hyprland session.
+# Automatically rebuilds vitro.so if Hyprland upgraded to a new ABI version.
 set -eu
 if [ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] || ! hyprctl version >/dev/null 2>&1; then
   runtime_dir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
@@ -126,23 +130,72 @@ if [ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] || ! hyprctl version >/dev/null 2>&
     done
   fi
 fi
-target="$HOME/.local/lib/vitro/vitro.so"
-if [ ! -f "$target" ]; then
-  target=$(ls -t "$HOME"/.local/lib/vitro/vitro-*.so 2>/dev/null | head -1 || true)
+
+lib_dir="$HOME/.local/lib/vitro"
+target="$lib_dir/vitro.so"
+ver_file="$lib_dir/hyprland.version"
+
+rebuild_vitro() {
+  src=""
+  if [ -f "$HOME/.local/share/omarchy-dock/vitro/CMakeLists.txt" ]; then
+    src="$HOME/.local/share/omarchy-dock/vitro"
+  elif [ -f "/var/lib/omarchy-dock-overlay/bundle/vitro/CMakeLists.txt" ]; then
+    src="/var/lib/omarchy-dock-overlay/bundle/vitro"
+  fi
+  [ -n "$src" ] || return 1
+  command -v cmake >/dev/null 2>&1 || return 1
+  command -v g++ >/dev/null 2>&1 || return 1
+  bdir=$(mktemp -d "${TMPDIR:-/tmp}/vitro-rebuild.XXXXXXXX")
+  jobs=$(nproc 2>/dev/null || echo 4)
+  if cmake -S "$src" -B "$bdir" -DCMAKE_BUILD_TYPE=Release >/dev/null 2>&1 &&
+     cmake --build "$bdir" -j"$jobs" >/dev/null 2>&1 &&
+     [ -f "$bdir/vitro.so" ]; then
+    mkdir -p "$lib_dir"
+    tmp_so=$(mktemp "$lib_dir/.vitro.so.XXXXXX")
+    cp -f "$bdir/vitro.so" "$tmp_so"
+    chmod 0755 "$tmp_so"
+    mv -f "$tmp_so" "$target"
+    built_now=$(pkg-config --modversion hyprland 2>/dev/null || true)
+    [ -n "$built_now" ] && printf '%s\n' "$built_now" >"$ver_file"
+    rm -rf "$bdir"
+    return 0
+  fi
+  rm -rf "$bdir"
+  return 1
+}
+
+running_ver=$(hyprctl version 2>/dev/null | sed -n 's/^Hyprland \([^ ]*\).*/\1/p' | head -1 || true)
+built_ver=$(pkg-config --modversion hyprland 2>/dev/null || true)
+saved_ver=$(cat "$ver_file" 2>/dev/null || true)
+
+if [ -n "$running_ver" ] && [ -n "$built_ver" ] && [ "$running_ver" = "$built_ver" ] && [ -n "$saved_ver" ] && [ "$saved_ver" != "$built_ver" ]; then
+  if rebuild_vitro; then
+    if command -v notify-send >/dev/null 2>&1; then
+      notify-send -a "Omarchy Dock" -u low "Vitro rebuilt for Hyprland $built_ver" "Loaded updated plugin automatically." >/dev/null 2>&1 || true
+    fi
+  fi
 fi
-[ -n "$target" ] && [ -f "$target" ] || { echo "No vitro.so found in $HOME/.local/lib/vitro" >&2; exit 1; }
-for p in "$HOME/.local/lib/vitro/vitro.so" "$HOME"/.local/lib/vitro/vitro-*.so; do
+
+if [ ! -f "$target" ]; then
+  target=$(ls -t "$lib_dir"/vitro-*.so 2>/dev/null | head -1 || true)
+fi
+[ -n "$target" ] && [ -f "$target" ] || { echo "No vitro.so found in $lib_dir" >&2; exit 1; }
+for p in "$lib_dir/vitro.so" "$lib_dir"/vitro-*.so; do
   [ -e "$p" ] && hyprctl plugin unload "$p" >/dev/null 2>&1 || true
 done
 load_out=$(hyprctl plugin load "$target" 2>&1 || true)
 if ! hyprctl plugin list 2>/dev/null | grep -qi 'Plugin vitro'; then
-  running_ver=$(hyprctl version 2>/dev/null | sed -n 's/^Hyprland \([^ ]*\).*/\1/p' | head -1 || true)
-  built_ver=$(pkg-config --modversion hyprland 2>/dev/null || true)
   if [ -n "$running_ver" ] && [ -n "$built_ver" ] && [ "$running_ver" != "$built_ver" ]; then
     echo "Vitro was built for Hyprland $built_ver, but the running session is $running_ver." >&2
     echo "Log out and back in (or reboot) to run Hyprland $built_ver; Vitro will autoload automatically." >&2
     exit 75
   fi
+  # Last-resort auto-rebuild if the cached .so failed to load against matching headers.
+  if [ -n "$running_ver" ] && [ -n "$built_ver" ] && [ "$running_ver" = "$built_ver" ] && rebuild_vitro; then
+    load_out=$(hyprctl plugin load "$target" 2>&1 || true)
+  fi
+fi
+if ! hyprctl plugin list 2>/dev/null | grep -qi 'Plugin vitro'; then
   echo "Failed to load Vitro plugin ($target):" >&2
   [ -n "$load_out" ] && printf '%s\n' "$load_out" >&2
   exit 1
@@ -254,8 +307,10 @@ if [[ "$action" == "uninstall" ]]; then
       [[ -e "$p" ]] && HYPRLAND_INSTANCE_SIGNATURE="$sig" hyprctl plugin unload "$p" >/dev/null 2>&1 || true
     done
   fi
-  rm -f "$plugin_so" "$lib_dir"/vitro-*.so "$load_bin" "$autoload_lua"
+  rm -f "$plugin_so" "$lib_dir"/vitro-*.so "$hypr_ver_file" "$load_bin" "$autoload_lua"
+  rm -rf "$cached_src"
   rmdir "$lib_dir" 2>/dev/null || true
+  rmdir "$share_dir" 2>/dev/null || true
   unwire_bindings
   if [[ -f "$user_lua" ]] && head -n 1 "$user_lua" | grep -Fq -- "$default_marker"; then
     rm -f "$user_lua"
@@ -283,6 +338,20 @@ tmp_so=$(mktemp "$lib_dir/.vitro.so.XXXXXX")
 cp -f "$build_dir/vitro.so" "$tmp_so"
 chmod 0755 "$tmp_so"
 mv -f "$tmp_so" "$plugin_so"
+
+built_ver=$(pkg-config --modversion hyprland 2>/dev/null || true)
+if [[ -n "$built_ver" ]]; then
+  printf '%s\n' "$built_ver" >"$hypr_ver_file"
+  chmod 0644 "$hypr_ver_file"
+fi
+
+# Cache clean Vitro sources so vitro-load can automatically rebuild after Hyprland upgrades.
+mkdir -p "$share_dir"
+tmp_src=$(mktemp -d "$share_dir/.vitro-src.XXXXXX")
+cp -R "$src_dir/CMakeLists.txt" "$src_dir/default-vitro.lua" "$src_dir/src" "$tmp_src/"
+[[ -f "$src_dir/LICENSE" ]] && cp "$src_dir/LICENSE" "$tmp_src/"
+rm -rf "$cached_src"
+mv -f "$tmp_src" "$cached_src"
 
 write_vitro_load_bin
 write_autoload_lua

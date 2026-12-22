@@ -9,10 +9,10 @@ Live window previews and slanted window indicators for Omarchy's dock, bundled w
 ## Install (one-liner)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/avillagran/omarchy-dock/v0.3.0/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/avillagran/omarchy-dock/main/install.sh | bash
 ```
 
-Run from a terminal in your Omarchy desktop session. The installer downloads a pinned source archive, verifies its SHA-256, applies the reversible dock overlay (asking for `sudo` only for that transaction), builds and loads Vitro against your installed Hyprland headers, and restarts the Omarchy shell.
+Run from a terminal in your Omarchy desktop session. The installer downloads a pinned source archive, verifies its SHA-256, applies the reversible dock overlay (asking for `sudo` only for that transaction), installs automatic `pacman` upgrade hooks so updates never erase the dock overlay, builds and loads Vitro against your installed Hyprland headers, enables lightweight release notifications, and restarts the Omarchy shell.
 
 ### Options
 
@@ -20,14 +20,14 @@ Pass flags after `bash -s --`:
 
 ```bash
 # Dry-run compatibility and build dependency check (changes nothing)
-curl -fsSL https://raw.githubusercontent.com/avillagran/omarchy-dock/v0.3.0/install.sh | bash -s -- --check
+curl -fsSL https://raw.githubusercontent.com/avillagran/omarchy-dock/main/install.sh | bash -s -- --check
 
 # Install only the dock overlay or only Vitro
-curl -fsSL https://raw.githubusercontent.com/avillagran/omarchy-dock/v0.3.0/install.sh | bash -s -- --dock-only
-curl -fsSL https://raw.githubusercontent.com/avillagran/omarchy-dock/v0.3.0/install.sh | bash -s -- --vitro-only
+curl -fsSL https://raw.githubusercontent.com/avillagran/omarchy-dock/main/install.sh | bash -s -- --dock-only
+curl -fsSL https://raw.githubusercontent.com/avillagran/omarchy-dock/main/install.sh | bash -s -- --vitro-only
 
 # Uninstall everything cleanly
-curl -fsSL https://raw.githubusercontent.com/avillagran/omarchy-dock/v0.3.0/install.sh | bash -s -- --uninstall
+curl -fsSL https://raw.githubusercontent.com/avillagran/omarchy-dock/main/install.sh | bash -s -- --uninstall
 ```
 
 You can also combine `--uninstall` or `--check` with `--dock-only` or `--vitro-only`.
@@ -69,6 +69,12 @@ Supported Omarchy builds:
 
 Compatibility is checked against actual file hashes (x86_64 and aarch64 share the same QML sources). Unrecognized or locally edited dock files are left untouched. Stale receipts left behind by an Omarchy package upgrade are automatically archived under `/var/lib/omarchy-dock-overlay/archive-<timestamp>/` before reinstalling or uninstalling.
 
+### Automatic persistence across system updates & update notifications
+
+- **Pacman PostTransaction hooks** (`/etc/pacman.d/hooks/99-omarchy-dock.hook` and `99-omarchy-dock-vitro.hook`): whenever `omarchy` updates the dock files, the cached verified bundle under `/var/lib/omarchy-dock-overlay/bundle/` automatically re-applies the overlay (leaving the stock dock untouched and sending a notification if an upstream change requires a newer release).
+- **Vitro automatic ABI rebuild:** `vitro-load` tracks the Hyprland version `vitro.so` was built against (`~/.local/lib/vitro/hyprland.version`) and automatically rebuilds `vitro.so` from cached sources when Hyprland upgrades.
+- **Release notifications:** a lightweight `systemd --user` timer (`omarchy-dock-update.timer`, 60 s after login and every 12 h) checks GitHub Releases and sends a desktop notification once when a newer version is available.
+
 ### Vitro plugin
 
 Vitro is compiled locally against your installed Hyprland headers so its ABI always matches your system:
@@ -85,11 +91,11 @@ Vitro is compiled locally against your installed Hyprland headers so its ABI alw
 ## Uninstall
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/avillagran/omarchy-dock/v0.3.0/install.sh | bash -s -- --uninstall
+curl -fsSL https://raw.githubusercontent.com/avillagran/omarchy-dock/main/install.sh | bash -s -- --uninstall
 ```
 
-- **Dock**: restores the exact files present before the first managed installation (refusing to overwrite if a package update or local edit changed them).
-- **Vitro**: unloads `vitro.so`, removes `~/.local/lib/vitro/vitro.so`, `~/.local/bin/vitro-load`, and `~/.config/hypr/vitro-autoload.lua`, strips the managed block from `~/.config/hypr/bindings.lua`, and removes `~/.config/hypr/vitro.lua` only if it is still the unmodified installer default.
+- **Dock & hooks**: restores the exact files present before the first managed installation and removes `/etc/pacman.d/hooks/99-omarchy-dock*.hook` and `/var/lib/omarchy-dock-overlay/bundle`.
+- **Vitro & notifier**: unloads `vitro.so`, removes `~/.local/lib/vitro/`, `~/.local/bin/vitro-load`, `~/.local/bin/omarchy-dock-check-update`, the `omarchy-dock-update.{service,timer}` user units, `~/.local/share/omarchy-dock/`, and `~/.config/hypr/vitro-autoload.lua`, strips the managed block from `~/.config/hypr/bindings.lua`, and removes `~/.config/hypr/vitro.lua` only if it is still the unmodified installer default.
 
 ## Inspect or install locally
 

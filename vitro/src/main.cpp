@@ -527,7 +527,11 @@ static PLUGIN_DESCRIPTION_INFO initialize(HANDLE handle) {
         pruneStale();
     });
     g_workspace  = Event::bus()->m_events.window.moveToWorkspace.listen([](PHLWINDOW w, PHLWORKSPACE) { g_manager->reset(w, true); });
-    g_fullscreen = Event::bus()->m_events.window.fullscreen.listen([](PHLWINDOW w) { g_manager->reset(w, true); });
+    g_fullscreen = Event::bus()->m_events.window.fullscreen.listen([](PHLWINDOW w) {
+        g_manager->reset(w, true);
+        if (g_manager->ovActive())
+            g_manager->ovRefresh();
+    });
 
     g_motion = Event::bus()->m_events.input.mouse.move.listen([](Vector2D pos, Event::SCallbackInfo& info) {
         g_manager->onPointerMove();
@@ -552,6 +556,10 @@ static PLUGIN_DESCRIPTION_INFO initialize(HANDLE handle) {
         }
         if (g_manager->ovActive()) {
             g_manager->ovOnAxis(e.delta, e.deltaDiscrete, e.axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL, {pos.x, pos.y});
+            info.cancelled = true;
+            return;
+        }
+        if (g_manager->desktopOnAxis(e.delta, e.deltaDiscrete, e.axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL, {pos.x, pos.y})) {
             info.cancelled = true;
             return;
         }

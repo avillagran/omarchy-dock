@@ -213,6 +213,8 @@ void CManager::ovWarmText() {
         uiEmptyWsCard(S, 0);
         uiEmptyWsCard(S, 1);
     }
+    if (ov.hasStrip)
+        text("Desktop", (int)(12 * S), true);
     for (const auto& l : ov.labels) {
         if (!l.side) {
             text("Workspace " + std::to_string(l.ws), (int)((l.empty ? 20 : 17) * S), true);
