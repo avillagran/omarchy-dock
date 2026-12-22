@@ -41,17 +41,26 @@ class PersistenceAndUpdatesTests(unittest.TestCase):
         self.assertIn('not yet installed', rc.stdout)
         self.assertFalse(self.hooks.exists())
 
+        # Legacy hooks from pre-1.0 omarchy-dock installs must be cleaned up automatically
+        self.hooks.mkdir(parents=True, exist_ok=True)
+        legacy_dock = self.hooks / '99-omarchy-dock.hook'
+        legacy_vitro = self.hooks / '99-omarchy-dock-vitro.hook'
+        legacy_dock.write_text('# legacy\n')
+        legacy_vitro.write_text('# legacy\n')
+
         # Install hooks + cached bundle
         ri = subprocess.run(
             ['python3', str(SYSTEM_HOOK), '--bundle', str(REPO), '--state', str(self.state), '--hooks-dir', str(self.hooks)],
             capture_output=True, text=True, check=False,
         )
         self.assertEqual(ri.returncode, 0, ri.stderr)
-        dock_hook = self.hooks / '99-omarchy-dock.hook'
-        vitro_hook = self.hooks / '99-omarchy-dock-vitro.hook'
+        dock_hook = self.hooks / '99-vitro-dock.hook'
+        vitro_hook = self.hooks / '99-vitro-hyprland.hook'
         cached_post = self.state / 'bundle' / 'scripts' / 'post-upgrade.sh'
         self.assertTrue(dock_hook.is_file())
         self.assertTrue(vitro_hook.is_file())
+        self.assertFalse(legacy_dock.exists())
+        self.assertFalse(legacy_vitro.exists())
         self.assertTrue(cached_post.is_file())
         self.assertIn('usr/share/omarchy/shell/plugins/dock/*', dock_hook.read_text())
         self.assertIn(f'Exec = {cached_post} dock', dock_hook.read_text())
@@ -132,7 +141,7 @@ class PersistenceAndUpdatesTests(unittest.TestCase):
         self.assertEqual(rp.returncode, 0)
         self.assertEqual((self.target / 'Dock.qml').read_text(), '// completely rewritten incompatible dock\n')
         self.assertTrue((self.state / 'dock-needs-update').is_file())
-        self.assertIn('Omarchy Dock needs an update', notify_log.read_text())
+        self.assertIn('Vitro dock extension needs an update', notify_log.read_text())
 
     def test_vitro_load_auto_rebuilds_when_hyprland_upgrades(self):
         fakebin = self.tmp / 'bin'
@@ -196,13 +205,23 @@ class PersistenceAndUpdatesTests(unittest.TestCase):
         env['HOME'] = str(self.home)
         env['XDG_RUNTIME_DIR'] = str(self.tmp / 'run')
 
+        # Seed legacy omarchy-dock notifier files to verify clean automatic migration
+        legacy_bin = self.home / '.local' / 'bin' / 'omarchy-dock-check-update'
+        legacy_bin.parent.mkdir(parents=True, exist_ok=True)
+        legacy_bin.write_text('#!/bin/sh\n')
+        legacy_timer = self.home / '.config' / 'systemd' / 'user' / 'omarchy-dock-update.timer'
+        legacy_timer.parent.mkdir(parents=True, exist_ok=True)
+        legacy_timer.write_text('[Timer]\n')
+
         # Install notifier
         ri = subprocess.run(['bash', str(UPDATE_NOTIFIER), '--bundle', str(REPO)], env=env, capture_output=True, text=True)
         self.assertEqual(ri.returncode, 0, ri.stderr)
-        check_bin = self.home / '.local' / 'bin' / 'omarchy-dock-check-update'
-        timer = self.home / '.config' / 'systemd' / 'user' / 'omarchy-dock-update.timer'
+        check_bin = self.home / '.local' / 'bin' / 'vitro-check-update'
+        timer = self.home / '.config' / 'systemd' / 'user' / 'vitro-update.timer'
         self.assertTrue(check_bin.is_file())
         self.assertTrue(timer.is_file())
+        self.assertFalse(legacy_bin.exists())
+        self.assertFalse(legacy_timer.exists())
 
         # Start local mock GitHub Releases endpoint
         payload = {'tag_name': 'v9.9.9'}

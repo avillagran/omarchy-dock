@@ -1,5 +1,5 @@
 #!/bin/bash
-# Install, check, or uninstall the user-level Omarchy Dock & Vitro update notifier.
+# Install, check, or uninstall the user-level Vitro update notifier (migrating any legacy omarchy-dock timer).
 set -euo pipefail
 
 bundle=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -16,13 +16,33 @@ done
 
 home_dir="${HOME:?HOME must be set}"
 bin_dir="$home_dir/.local/bin"
-share_dir="$home_dir/.local/share/omarchy-dock"
-cache_dir="$home_dir/.cache/omarchy-dock"
+share_dir="$home_dir/.local/share/vitro"
+cache_dir="$home_dir/.cache/vitro"
 systemd_dir="$home_dir/.config/systemd/user"
-check_bin="$bin_dir/omarchy-dock-check-update"
+check_bin="$bin_dir/vitro-check-update"
 version_file="$share_dir/version"
-service_file="$systemd_dir/omarchy-dock-update.service"
-timer_file="$systemd_dir/omarchy-dock-update.timer"
+service_file="$systemd_dir/vitro-update.service"
+timer_file="$systemd_dir/vitro-update.timer"
+
+# Legacy paths from pre-1.0 omarchy-dock installs (cleaned up automatically)
+legacy_check_bin="$bin_dir/omarchy-dock-check-update"
+legacy_share_dir="$home_dir/.local/share/omarchy-dock"
+legacy_cache_dir="$home_dir/.cache/omarchy-dock"
+legacy_service="$systemd_dir/omarchy-dock-update.service"
+legacy_timer="$systemd_dir/omarchy-dock-update.timer"
+
+has_user_systemd() {
+  command -v systemctl >/dev/null 2>&1 && [[ -n "${XDG_RUNTIME_DIR:-}" && -S "${XDG_RUNTIME_DIR}/systemd/private" ]]
+}
+
+cleanup_legacy() {
+  if has_user_systemd; then
+    systemctl --user disable --now omarchy-dock-update.timer >/dev/null 2>&1 || true
+  fi
+  rm -f "$legacy_check_bin" "$legacy_service" "$legacy_timer" "$legacy_share_dir/version" "$legacy_cache_dir/notified-version"
+  rmdir "$legacy_cache_dir" 2>/dev/null || true
+  rmdir "$legacy_share_dir" 2>/dev/null || true
+}
 
 installed_version="unknown"
 if [[ -f "$bundle/VERSION" ]]; then
@@ -39,25 +59,29 @@ if [[ "$action" == "check" ]]; then
 fi
 
 if [[ "$action" == "uninstall" ]]; then
-  if command -v systemctl >/dev/null 2>&1 && [[ -n "${XDG_RUNTIME_DIR:-}" && -S "${XDG_RUNTIME_DIR}/systemd/private" ]]; then
-    systemctl --user disable --now omarchy-dock-update.timer >/dev/null 2>&1 || true
+  if has_user_systemd; then
+    systemctl --user disable --now vitro-update.timer >/dev/null 2>&1 || true
+  fi
+  cleanup_legacy
+  if has_user_systemd; then
     systemctl --user daemon-reload >/dev/null 2>&1 || true
   fi
   rm -f "$check_bin" "$version_file" "$service_file" "$timer_file" "$cache_dir/notified-version"
   rmdir "$cache_dir" 2>/dev/null || true
   rmdir "$share_dir" 2>/dev/null || true
-  echo "Removed Omarchy Dock update notifier."
+  echo "Removed Vitro update notifier."
   exit 0
 fi
 
+cleanup_legacy
 mkdir -p "$bin_dir" "$share_dir" "$systemd_dir"
 printf '%s\n' "$installed_version" >"$version_file"
 chmod 0644 "$version_file"
 
-tmp=$(mktemp "$bin_dir/.omarchy-dock-check-update.XXXXXX")
+tmp=$(mktemp "$bin_dir/.vitro-check-update.XXXXXX")
 cat >"$tmp" <<'EOF'
 #!/usr/bin/python3
-"""Check GitHub Releases for a newer Omarchy Dock & Vitro version and notify once."""
+"""Check GitHub Releases for a newer Vitro version and notify once."""
 import json
 import os
 from pathlib import Path
@@ -68,8 +92,8 @@ import sys
 import urllib.error
 import urllib.request
 
-DEFAULT_URL = 'https://api.github.com/repos/avillagran/omarchy-dock/releases/latest'
-INSTALL_CMD = 'curl -fsSL https://raw.githubusercontent.com/avillagran/omarchy-dock/main/install.sh | bash'
+DEFAULT_URL = 'https://api.github.com/repos/avillagran/vitro/releases/latest'
+INSTALL_CMD = 'curl -fsSL https://raw.githubusercontent.com/avillagran/vitro/main/install.sh | bash'
 
 
 def parse_semver(tag):
@@ -85,7 +109,7 @@ def send_notification(title, body, urgency='normal'):
         return False
     try:
         subprocess.run(
-            [cmd, '-a', 'Omarchy Dock', '-u', urgency, title, body],
+            [cmd, '-a', 'Vitro', '-u', urgency, title, body],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -100,8 +124,8 @@ def send_notification(title, body, urgency='normal'):
 def main():
     force = '--force' in sys.argv[1:]
     home = Path(os.environ.get('HOME', str(Path.home())))
-    version_path = home / '.local' / 'share' / 'omarchy-dock' / 'version'
-    cache_dir = home / '.cache' / 'omarchy-dock'
+    version_path = home / '.local' / 'share' / 'vitro' / 'version'
+    cache_dir = home / '.cache' / 'vitro'
     notified_path = cache_dir / 'notified-version'
     state_dir = Path(os.environ.get('OMARCHY_DOCK_STATE', '/var/lib/omarchy-dock-overlay'))
     needs_update = state_dir / 'dock-needs-update'
@@ -111,7 +135,7 @@ def main():
 
     if needs_update.is_file():
         send_notification(
-            'Omarchy Dock needs an update',
+            'Vitro dock extension needs an update',
             f'A system upgrade changed Omarchy dock files.\nUpdate: {INSTALL_CMD}',
             urgency='normal',
         )
@@ -123,7 +147,7 @@ def main():
         url,
         headers={
             'Accept': 'application/vnd.github+json',
-            'User-Agent': 'omarchy-dock-update-check',
+            'User-Agent': 'vitro-update-check',
         },
     )
     try:
@@ -148,7 +172,7 @@ def main():
     if not force and already == latest:
         return 0
 
-    title = f'Omarchy Dock & Vitro {latest} available'
+    title = f'Vitro {latest} available'
     body = f'Installed: {installed or "unknown"}\nUpdate: {INSTALL_CMD}'
     send_notification(title, body, urgency='normal')
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -166,18 +190,18 @@ mv -f "$tmp" "$check_bin"
 
 cat >"$service_file" <<'EOF'
 [Unit]
-Description=Check for Omarchy Dock & Vitro updates
+Description=Check for Vitro updates
 After=network-online.target graphical-session.target
 
 [Service]
 Type=oneshot
-ExecStart=%h/.local/bin/omarchy-dock-check-update
+ExecStart=%h/.local/bin/vitro-check-update
 EOF
 chmod 0644 "$service_file"
 
 cat >"$timer_file" <<'EOF'
 [Unit]
-Description=Periodic update check for Omarchy Dock & Vitro
+Description=Periodic update check for Vitro
 
 [Timer]
 OnStartupSec=60s
@@ -189,9 +213,9 @@ WantedBy=timers.target
 EOF
 chmod 0644 "$timer_file"
 
-if command -v systemctl >/dev/null 2>&1 && [[ -n "${XDG_RUNTIME_DIR:-}" && -S "${XDG_RUNTIME_DIR}/systemd/private" ]]; then
+if has_user_systemd; then
   systemctl --user daemon-reload >/dev/null 2>&1 || true
-  systemctl --user enable --now omarchy-dock-update.timer >/dev/null 2>&1 || true
+  systemctl --user enable --now vitro-update.timer >/dev/null 2>&1 || true
 fi
 
-echo "Installed Omarchy Dock update notifier ($installed_version)."
+echo "Installed Vitro update notifier ($installed_version)."

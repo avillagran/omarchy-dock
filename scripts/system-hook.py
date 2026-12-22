@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Install or remove pacman PostTransaction hooks and cached bundle for Omarchy Dock & Vitro."""
+"""Install or remove pacman PostTransaction hooks and cached bundle for Vitro."""
 import argparse
 import os
 from pathlib import Path
@@ -10,8 +10,9 @@ import tempfile
 
 STATE = Path('/var/lib/omarchy-dock-overlay')
 HOOKS_DIR = Path('/etc/pacman.d/hooks')
-DOCK_HOOK_NAME = '99-omarchy-dock.hook'
-VITRO_HOOK_NAME = '99-omarchy-dock-vitro.hook'
+DOCK_HOOK_NAME = '99-vitro-dock.hook'
+VITRO_HOOK_NAME = '99-vitro-hyprland.hook'
+LEGACY_HOOK_NAMES = ('99-omarchy-dock.hook', '99-omarchy-dock-vitro.hook')
 
 
 def plain_path(path):
@@ -109,7 +110,7 @@ def sync_bundle(bundle, state):
 
 def dock_hook_content(exec_path):
     return (
-        '# Managed by omarchy-dock installer. Safe to remove via --uninstall.\n'
+        '# Managed by Vitro installer. Safe to remove via --uninstall.\n'
         '[Trigger]\n'
         'Operation = Install\n'
         'Operation = Upgrade\n'
@@ -117,7 +118,7 @@ def dock_hook_content(exec_path):
         'Target = usr/share/omarchy/shell/plugins/dock/*\n'
         '\n'
         '[Action]\n'
-        'Description = Re-applying Omarchy Dock overlay after system upgrade...\n'
+        'Description = Re-applying Vitro dock extension after system upgrade...\n'
         'When = PostTransaction\n'
         f'Exec = {exec_path} dock\n'
     )
@@ -125,7 +126,7 @@ def dock_hook_content(exec_path):
 
 def vitro_hook_content(exec_path):
     return (
-        '# Managed by omarchy-dock installer. Safe to remove via --uninstall.\n'
+        '# Managed by Vitro installer. Safe to remove via --uninstall.\n'
         '[Trigger]\n'
         'Operation = Install\n'
         'Operation = Upgrade\n'
@@ -140,6 +141,15 @@ def vitro_hook_content(exec_path):
     )
 
 
+def cleanup_legacy_hooks(hooks_dir):
+    for name in LEGACY_HOOK_NAMES:
+        path = hooks_dir / name
+        if path.is_symlink():
+            raise ValueError(f'Refusing symlink: {path}')
+        if path.exists():
+            path.unlink()
+
+
 def run(bundle, state=STATE, hooks_dir=HOOKS_DIR, uninstall=False, check=False):
     bundle = plain_path(bundle)
     state = plain_path(state)
@@ -151,12 +161,19 @@ def run(bundle, state=STATE, hooks_dir=HOOKS_DIR, uninstall=False, check=False):
     if check:
         installed = dock_hook.is_file() and (state / 'bundle' / 'scripts' / 'post-upgrade.sh').is_file()
         status = 'installed' if installed else 'not yet installed'
-        print(f'Pacman upgrade hook: {status}; no files changed.')
+        print(f'Pacman upgrade hooks: {status}; no files changed.')
         return
 
     if uninstall:
         removed = []
-        for path in (dock_hook, vitro_hook, state / 'dock-needs-update', state / 'hyprland-upgraded'):
+        for name in (DOCK_HOOK_NAME, VITRO_HOOK_NAME, *LEGACY_HOOK_NAMES):
+            path = hooks_dir / name
+            if path.is_symlink():
+                raise ValueError(f'Refusing symlink: {path}')
+            if path.exists():
+                path.unlink()
+                removed.append(str(path))
+        for path in (state / 'dock-needs-update', state / 'hyprland-upgraded'):
             if path.is_symlink():
                 raise ValueError(f'Refusing symlink: {path}')
             if path.exists():
@@ -169,20 +186,21 @@ def run(bundle, state=STATE, hooks_dir=HOOKS_DIR, uninstall=False, check=False):
             shutil.rmtree(cached)
             removed.append(str(cached))
         if removed:
-            print('Removed Omarchy Dock pacman upgrade hooks and cached bundle.')
+            print('Removed Vitro pacman upgrade hooks and cached bundle.')
         else:
-            print('No Omarchy Dock pacman upgrade hooks installed.')
+            print('No Vitro pacman upgrade hooks installed.')
         return
 
     cached = sync_bundle(bundle, state)
     exec_path = cached / 'scripts' / 'post-upgrade.sh'
     hooks_dir.mkdir(parents=True, exist_ok=True)
+    cleanup_legacy_hooks(hooks_dir)
     atomic_write(dock_hook, dock_hook_content(exec_path).encode(), 0o644)
     atomic_write(vitro_hook, vitro_hook_content(exec_path).encode(), 0o644)
     marker = state / 'dock-needs-update'
     if marker.exists() and not marker.is_symlink():
         marker.unlink()
-    print(f'Installed pacman upgrade hooks in {hooks_dir}.')
+    print(f'Installed Vitro pacman upgrade hooks in {hooks_dir}.')
 
 
 def main():
@@ -196,7 +214,7 @@ def main():
     try:
         run(args.bundle, args.state, args.hooks_dir, args.uninstall, args.check)
     except (OSError, ValueError) as error:
-        print(f'omarchy-dock hook: {error}', file=sys.stderr)
+        print(f'vitro hook: {error}', file=sys.stderr)
         return 1
     return 0
 

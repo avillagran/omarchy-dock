@@ -19,8 +19,9 @@ done
 home_dir="${HOME:?HOME must be set}"
 lib_dir="$home_dir/.local/lib/vitro"
 bin_dir="$home_dir/.local/bin"
-share_dir="$home_dir/.local/share/omarchy-dock"
-cached_src="$share_dir/vitro"
+share_dir="$home_dir/.local/share/vitro"
+cached_src="$share_dir/src-bundle"
+legacy_src="$home_dir/.local/share/omarchy-dock/vitro"
 hypr_dir="$home_dir/.config/hypr"
 plugin_so="$lib_dir/vitro.so"
 hypr_ver_file="$lib_dir/hyprland.version"
@@ -29,7 +30,8 @@ autoload_lua="$hypr_dir/vitro-autoload.lua"
 user_lua="$hypr_dir/vitro.lua"
 bindings_lua="$hypr_dir/bindings.lua"
 default_marker="-- Managed default by omarchy-dock/vitro installer."
-begin_mark="-- BEGIN VITRO (managed by omarchy-dock installer)"
+begin_mark="-- BEGIN VITRO (managed by vitro installer)"
+legacy_begin_mark="-- BEGIN VITRO (managed by omarchy-dock installer)"
 end_mark="-- END VITRO"
 
 pkg_deps=(hyprland cairo glesv2 libdrm libinput libudev pixman-1 wayland-server xkbcommon)
@@ -90,7 +92,7 @@ write_autoload_lua() {
   local tmp
   tmp=$(mktemp "$hypr_dir/.vitro-autoload.XXXXXX")
   cat >"$tmp" <<'EOF'
--- Managed by omarchy-dock/vitro installer. Safe to remove via --uninstall.
+-- Managed by Vitro installer. Safe to remove via --uninstall.
 -- Load asynchronously on hyprland.start so Hyprland never calls reloadConfig() re-entrantly
 -- inside config parsing (which would deadlock).
 local home = os.getenv("HOME") or ""
@@ -137,10 +139,12 @@ ver_file="$lib_dir/hyprland.version"
 
 rebuild_vitro() {
   src=""
-  if [ -f "$HOME/.local/share/omarchy-dock/vitro/CMakeLists.txt" ]; then
-    src="$HOME/.local/share/omarchy-dock/vitro"
+  if [ -f "$HOME/.local/share/vitro/src-bundle/CMakeLists.txt" ]; then
+    src="$HOME/.local/share/vitro/src-bundle"
   elif [ -f "/var/lib/omarchy-dock-overlay/bundle/vitro/CMakeLists.txt" ]; then
     src="/var/lib/omarchy-dock-overlay/bundle/vitro"
+  elif [ -f "$HOME/.local/share/omarchy-dock/vitro/CMakeLists.txt" ]; then
+    src="$HOME/.local/share/omarchy-dock/vitro"
   fi
   [ -n "$src" ] || return 1
   command -v cmake >/dev/null 2>&1 || return 1
@@ -171,7 +175,7 @@ saved_ver=$(cat "$ver_file" 2>/dev/null || true)
 if [ -n "$running_ver" ] && [ -n "$built_ver" ] && [ "$running_ver" = "$built_ver" ] && [ -n "$saved_ver" ] && [ "$saved_ver" != "$built_ver" ]; then
   if rebuild_vitro; then
     if command -v notify-send >/dev/null 2>&1; then
-      notify-send -a "Omarchy Dock" -u low "Vitro rebuilt for Hyprland $built_ver" "Loaded updated plugin automatically." >/dev/null 2>&1 || true
+      notify-send -a "Vitro" -u low "Vitro rebuilt for Hyprland $built_ver" "Loaded updated plugin automatically." >/dev/null 2>&1 || true
     fi
   fi
 fi
@@ -211,9 +215,9 @@ EOF
 
 wire_bindings() {
   mkdir -p "$hypr_dir"
-  python3 - "$bindings_lua" "$begin_mark" "$end_mark" <<'PY'
+  python3 - "$bindings_lua" "$begin_mark" "$legacy_begin_mark" "$end_mark" <<'PY'
 import os, sys, tempfile
-path, begin, end = sys.argv[1:4]
+path, begin, legacy_begin, end = sys.argv[1:5]
 block = (
     f"{begin}\n"
     'dofile((os.getenv("HOME") or "") .. "/.config/hypr/vitro-autoload.lua")\n'
@@ -226,7 +230,7 @@ inside = False
 replaced = False
 for line in lines:
     stripped = line.strip()
-    if stripped == begin:
+    if stripped in (begin, legacy_begin):
         inside = True
         if not replaced:
             out.append(block)
@@ -261,16 +265,16 @@ PY
 
 unwire_bindings() {
   [[ -f "$bindings_lua" ]] || return 0
-  python3 - "$bindings_lua" "$begin_mark" "$end_mark" <<'PY'
+  python3 - "$bindings_lua" "$begin_mark" "$legacy_begin_mark" "$end_mark" <<'PY'
 import os, sys, tempfile
-path, begin, end = sys.argv[1:4]
+path, begin, legacy_begin, end = sys.argv[1:5]
 text = open(path, "r", encoding="utf-8").read()
 lines = text.splitlines(keepends=True)
 out = []
 inside = False
 for line in lines:
     s = line.strip()
-    if s == begin:
+    if s in (begin, legacy_begin):
         inside = True
         continue
     if inside:
@@ -308,9 +312,10 @@ if [[ "$action" == "uninstall" ]]; then
     done
   fi
   rm -f "$plugin_so" "$lib_dir"/vitro-*.so "$hypr_ver_file" "$load_bin" "$autoload_lua"
-  rm -rf "$cached_src"
+  rm -rf "$cached_src" "$legacy_src"
   rmdir "$lib_dir" 2>/dev/null || true
   rmdir "$share_dir" 2>/dev/null || true
+  rmdir "$home_dir/.local/share/omarchy-dock" 2>/dev/null || true
   unwire_bindings
   if [[ -f "$user_lua" ]] && head -n 1 "$user_lua" | grep -Fq -- "$default_marker"; then
     rm -f "$user_lua"
@@ -350,8 +355,9 @@ mkdir -p "$share_dir"
 tmp_src=$(mktemp -d "$share_dir/.vitro-src.XXXXXX")
 cp -R "$src_dir/CMakeLists.txt" "$src_dir/default-vitro.lua" "$src_dir/src" "$tmp_src/"
 [[ -f "$src_dir/LICENSE" ]] && cp "$src_dir/LICENSE" "$tmp_src/"
-rm -rf "$cached_src"
+rm -rf "$cached_src" "$legacy_src"
 mv -f "$tmp_src" "$cached_src"
+rmdir "$home_dir/.local/share/omarchy-dock" 2>/dev/null || true
 
 write_vitro_load_bin
 write_autoload_lua
